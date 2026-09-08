@@ -1,838 +1,466 @@
 # IndustriePulse
 
-Industrial telemetry and maintenance-event platform for a German manufacturing scenario.
-
-IndustriePulse is a portfolio project focused on distributed-systems engineering using Azure, .NET, Python, and Terraform. It models factories operating CNC machines, compressors, and industrial robots that continuously emit telemetry.
-
-The project is designed to demonstrate streaming, partitioning, consumer scaling, checkpointing, idempotency, backpressure, retries, dead-letter handling, replay, schema evolution, and observability.
-
-## Project Status
-
-**Current phase: P12 - Portfolio demo and documentation complete**
-
-**All planned phases P0-P12 are complete.**
-
-| Phase | Description                                     | Status      |
-| ----- | ----------------------------------------------- | ----------- |
-| P0    | Define workload and non-functional requirements | Complete    |
-| P1    | Python telemetry simulator                      | Complete    |
-| P2    | Azure Event Hubs infrastructure                 | Complete    |
-| P3    | C# telemetry consumer and checkpointing         | Complete    |
-| P4    | Machine state store and APIs                    | Complete    |
-| P5    | Rule engine and maintenance alerts              | Complete    |
-| P6    | DLQ and re-drive tooling                        | Complete    |
-| P7    | Capture/cold storage + replay pipeline          | Complete    |
-| P8    | Container Apps API/UI deployment                | Complete    |
-| P9    | Observability and lag dashboards                | Complete    |
-| P10   | Throughput and backpressure benchmarks          | Complete    |
-| P11   | Security and private-reference design           | Complete    |
-| P12   | Portfolio demo and documentation                | Complete    |
-
-## P0 Baseline
-
-The initial demo workload is explicitly defined as:
-
-- **5 manufacturing sites**
-- **5,000 simulated machines**
-- **1 telemetry event per machine every 5 seconds**
-- **~1,000 events/second nominal ingress**
-- **2,000 events/second short-duration test peak**
-- **350 bytes average event size for capacity planning**
-- **~86.4 million telemetry events/day**
-- **~30.24 GB/day raw application payload**
-- **2% late/out-of-order events**
-- **1% duplicate events**
-- **0.1% malformed events**
-- **3-minute downstream slowdown/outage exercise**
-- **7 days hot telemetry retention target**
-- **30 days cold telemetry retention design target**
-
-The complete workload model and non-functional requirements are documented in [`docs/nfr.md`](docs/nfr.md).
-
-## P1 - Telemetry Simulator
-
-The Python simulator provides deterministic industrial telemetry generation for CNC machines, compressors, and robots.
-
-Implemented capabilities include:
-
-- Deterministic machine inventory and telemetry generation
-- Configurable machine count and generation cycles
-- Overheat and vibration-drift fault profiles
-- Duplicate, late, missing, and malformed event injection
-- Deterministic event IDs and reproducible fault decisions
-- JSONL output for local datasets and replay
-- Azure Event Hubs output
-- Configurable Event Hubs partition key based on `machineId`
-- Local generation and serialization benchmark tooling
-
-A 1,000,000-event local benchmark with 10,000 virtual machines achieved approximately 10,977 events/second. This is a local simulator benchmark and is not presented as Azure or end-to-end throughput.
-
-## P2 - Azure Event Hubs Infrastructure
-
-Azure Event Hubs infrastructure is defined with Terraform using a reusable module under `infra/terraform/modules/event-hubs`.
-
-The P2 configuration establishes:
-
-- Azure Event Hubs Standard
-- 8 telemetry partitions
-- 1-day Event Hubs retention for the development environment
-- 1 throughput unit for normal development
-- `machineId` as the telemetry partition key
-- Dedicated `telemetry-processor` consumer group
-- Send-only producer authorization
-- Terraform module tests and a standalone usage example
-- Capture disabled until the replay/storage phase
-- Auto-inflate disabled for predictable development cost
-
-The infrastructure was successfully provisioned in Azure and the Python simulator completed a live smoke test by publishing 20 of 20 expected telemetry records to the `telemetry` Event Hub. This smoke test demonstrates connectivity and transport integration; it is not a production-throughput benchmark.
-
-The development resources were destroyed after validation to minimize ongoing Azure cost.
-
-The messaging-role, partition-key, and Event Hubs capacity decisions are documented in the Architecture Decision Records.
-
-## P3 - C# Telemetry Consumer and Checkpointing
-
-The telemetry consumer is implemented as a .NET 10 Worker Service using Azure Event Hubs `EventProcessorClient`.
-
-P3 adds:
-
-- Long-running C# Event Hubs consumption
-- Dedicated listen-only consumer authorization
-- Blob Storage for partition ownership and durable checkpoints
-- Processing-before-checkpoint semantics
-- Per-partition checkpoint blocking after a processing failure
-- Graceful worker startup and shutdown
-- Consumer metrics for processed events, failed events, checkpoints, and processing duration
-- Automated tests covering checkpoint and failure behavior
-
-The solution builds successfully and the P3 test suite passes **7 of 7 tests**.
-
-Live Azure validation demonstrated:
-
-- Successful ingestion of a clean 20-event simulator batch
-- Creation of Event Hubs partition ownership and checkpoint blobs
-- Clean consumer shutdown and restart
-- Partition ownership reacquisition after restart
-- Successful ingestion of a second 10-event batch
-- Durable checkpoint timestamps advancing after restart
-
-P3 uses correctness-first per-event checkpointing. Checkpoint batching and cadence will be evaluated during P10 throughput and backpressure testing.
-
-A failed event prevents further checkpoint advancement for its partition during that process lifetime, avoiding the risk that later successful events move the durable checkpoint past failed work. Poison-event handling and re-drive are deferred to P6.
-
-The short-lived Azure resources used for validation were destroyed after testing.
-
-Detailed evidence is documented in [`docs/evidence/p3-consumer-checkpointing.md`](docs/evidence/p3-consumer-checkpointing.md).
-
-## P4 - Machine State Store and API
-
-P4 adds a sequence-aware current-state projection backed by Azure Cosmos DB for NoSQL and exposes it through an ASP.NET Core API.
-
-P4 adds:
-
-- Cosmos DB serverless infrastructure managed by Terraform
-- `machineId` document identity and `/machineId` partitioning
-- Repository abstraction with Cosmos and in-memory implementations
-- Sequence-aware state advancement so stale or duplicate telemetry cannot regress current state
-- Event Hubs consumer integration that persists state before checkpointing
-- `GET /api/machines/{machineId}` current-state API
-- Automated repository, consumer, API, and Terraform tests
-- Short-lived end-to-end Azure validation
-
-The full .NET test suite passes **15 of 15 tests**, and Terraform tests pass **2 of 2 runs**.
-
-Live Azure validation demonstrated the complete path from the deterministic Python simulator through Event Hubs and the .NET consumer into Cosmos DB. A current-state API request returned sequence 2 for `CNC-00001`, confirming that the later machine state was projected and queryable.
-
-The short-lived Azure resources used for validation were destroyed after testing.
-
-Detailed evidence is documented in [`docs/evidence/p4-machine-state-api.md`](docs/evidence/p4-machine-state-api.md).
-
-## P5 - Rule Engine and Maintenance Alerts
-
-P5 adds deterministic maintenance-rule evaluation and Azure Service Bus command delivery to the telemetry processing pipeline.
-
-Implemented capabilities:
-
-- `OVERHEAT` rule at `temperatureC >= 85.0`;
-- `HIGH_VIBRATION` rule at `vibrationMmS >= 7.0`;
-- versioned `maintenance-command.v1` JSON contract;
-- deterministic command IDs derived from `eventId` and `ruleId`;
-- Azure Service Bus Standard `maintenance-commands` queue;
-- 10-minute Service Bus duplicate-detection window;
-- send-only consumer authorization and listen-only validation authorization;
-- rule evaluation only when the machine-state projection advances;
-- command publication before Event Hubs checkpoint advancement;
-- stale/duplicate telemetry suppression;
-- automated rule, serialization, consumer, and Terraform tests.
-
-Live Azure validation exercised:
-
-`Event Hubs -> C# consumer -> Cosmos DB -> rule engine -> Service Bus`
-
-A deterministic 96 C telemetry event produced and validated an `OVERHEAT` maintenance command with `Critical` severity and `InspectCoolingSystem` action.
-
-The implementation retains at-least-once semantics. Cosmos DB state advancement and Service Bus publication are not atomic; the resulting consistency gap is documented in ADR-007 as a candidate for future transactional-outbox hardening.
-
-P5 does not claim the complete DLQ/re-drive workflow. That remains P6.
-
-Detailed evidence is documented in [`docs/evidence/p5-rule-command-flow.md`](docs/evidence/p5-rule-command-flow.md).
-
-## P6 - Service Bus DLQ and Re-drive
-
-P6 adds operational tooling for inspecting and recovering maintenance-command poison messages from the Azure Service Bus dead-letter queue.
-
-Implemented capabilities:
-
-- .NET maintenance operations CLI;
-- non-destructive DLQ inspection;
-- controlled poison-message generation for reproducible validation;
-- targeted message re-drive;
-- deterministic replacement broker `MessageId`;
-- preservation of original business identity and re-drive metadata;
-- send-before-complete recovery semantics;
-- dedicated Service Bus operations authorization with Send and Listen rights and no Manage right;
-- automated re-drive message tests;
-- operator DLQ/re-drive runbook.
-
-The re-drive broker identity follows:
-
-`<originalMessageId>:redrive:<deadLetterSequenceNumber>`
-
-This allows an intentional re-drive to use a new broker identity while preserving the original business identity. It also works with the existing Service Bus duplicate-detection window to suppress a repeated recovery send during that window.
-
-Live Azure validation exercised the complete poison-message recovery path:
-
-`main queue -> DLQ -> inspect -> re-drive -> main queue -> consume`
-
-The controlled poison message was dead-lettered with `InvalidMaintenanceCommand`, inspected through the CLI, re-driven as `p6-poison-001:redrive:1`, received with `redrive=True`, and completed successfully.
-
-The final queue state contained zero active messages and zero dead-letter messages.
-
-The workflow deliberately sends the replacement before completing the original DLQ message. It is not an atomic distributed transaction and does not claim exactly-once delivery.
-
-The short-lived Azure resources used for P6 validation were destroyed after evidence collection, and runtime Service Bus credentials were cleared.
-
-Detailed evidence is documented in [`docs/evidence/p6-dlq-redrive.md`](docs/evidence/p6-dlq-redrive.md).
-
-The operational procedure is documented in [`docs/runbooks/service-bus-dlq-redrive.md`](docs/runbooks/service-bus-dlq-redrive.md).
-
-## Planned Architecture
-
-```text
-Python Device Simulator
-        |
-        v
-Azure Event Hubs
-        |
-        v
-C# Stream Consumer
-        |
-        +------------------> Current Machine State
-        |
-        +------------------> Rule Engine
-        |                         |
-        |                         v
-        |                  Azure Service Bus
-        |                         |
-        |                         v
-        |                  Maintenance Workflow
-        |
-        +------------------> Hot Telemetry Store
-        |
-        +------------------> Blob / Data Lake
-                                  |
-                                  v
-                             Replay Pipeline
-
-ASP.NET Core API
-        |
-        v
-Operations Dashboard
-
-Observability:
-OpenTelemetry + Azure Monitor
+**Industrial telemetry and maintenance-event platform built with Azure, .NET, Python, Terraform, and OpenTelemetry.**
+
+IndustriePulse models a multi-site manufacturing estate containing CNC machines, compressors, and industrial robots. It demonstrates event-driven ingestion, partitioned stream processing, durable checkpoints, idempotent state projection, maintenance workflows, dead-letter recovery, historical replay, observability, backpressure, and production-reference security.
+
+The baseline workload models **5 manufacturing sites and 5,000 machines**, each emitting telemetry every five seconds, for approximately **1,000 events/second nominal ingress**.
+
+> This repository distinguishes executed evidence from sizing targets and reference architecture. The 1,000 events/second workload is a design target, not a claim of executed Azure end-to-end throughput.
+
+## 1. Problem and Business Scenario
+
+Industrial operators need to understand machine condition continuously while retaining enough history to investigate failures and trigger maintenance actions.
+
+IndustriePulse models factories operating CNC machines, compressors, and industrial robots. Each machine emits telemetry including temperature, vibration, pressure, RPM, sequence number, firmware version, and event timestamp.
+
+The platform must:
+
+- ingest high-volume machine telemetry;
+- preserve useful per-machine ordering;
+- expose the latest known machine state;
+- detect deterministic maintenance conditions;
+- deliver maintenance commands reliably;
+- tolerate duplicate, late, malformed, and poison messages;
+- recover processing progress after consumer restarts;
+- retain telemetry for historical replay;
+- make processing lag and event age observable;
+- demonstrate how the development architecture could evolve toward private, identity-based production access.
+
+The workload model includes:
+
+| Requirement | Baseline |
+| --- | ---: |
+| Manufacturing sites | 5 |
+| Simulated machines | 5,000 |
+| Telemetry interval | 5 seconds |
+| Nominal ingress | ~1,000 events/s |
+| Short-duration design peak | 2,000 events/s |
+| Average payload | ~350 bytes |
+| Late/out-of-order events | 2% |
+| Duplicate events | 1% |
+| Malformed events | 0.1% |
+| Slowdown exercise | 3 minutes |
+| Hot retention target | 7 days |
+| Cold retention target | 30 days |
+
+Full requirements: [`docs/nfr.md`](docs/nfr.md).
+
+## 2. 30-Second Architecture Diagram
+
+```mermaid
+flowchart LR
+    SIM["Python Simulator<br/>CNC / Compressor / Robot"]
+    EH["Azure Event Hubs<br/>8 partitions"]
+    CON[".NET Consumer<br/>EventProcessorClient"]
+    CP["Blob Storage<br/>Checkpoints"]
+    COSMOS["Cosmos DB<br/>Machine State"]
+    SB["Service Bus<br/>Maintenance Commands"]
+    DLQ["DLQ / Re-drive"]
+    CAP["Event Hubs Capture<br/>Blob Storage"]
+    REPLAY["Python Replay"]
+    API["ASP.NET Core API/UI<br/>Container Apps"]
+    MON["OpenTelemetry<br/>Application Insights<br/>Azure Monitor"]
+
+    SIM -->|"machineId"| EH
+    EH --> CON
+    EH --> CAP
+    CON --> CP
+    CON --> COSMOS
+    CON --> SB
+    SB --> DLQ
+    CAP --> REPLAY
+    COSMOS --> API
+    CON --> MON
+    API --> MON
 ```
 
-The exact implementation choices will be refined through [Architecture Decision Records](docs/adr/README.md) as the project progresses.
+**Live path:** `Simulator -> Event Hubs -> Consumer -> Cosmos DB -> API`
 
-## Core Distributed-Systems Exercises
+**Maintenance path:** `Consumer -> Rule Engine -> Service Bus -> downstream maintenance processing`
 
-IndustriePulse will explicitly demonstrate:
+**Replay path:** `Event Hubs Capture -> Blob -> replay pipeline -> isolated replay path`
 
-- Partition-scoped ordering
-- Partition-key trade-offs
-- Consumer scaling relative to partition count
-- Duplicate-event handling and logical idempotency
-- Late and out-of-order event handling
-- Checkpoint and recovery behavior
-- Service Bus retries and dead-letter queues
-- Poison-message re-drive
-- Downstream backpressure
-- Consumer lag and recovery
-- Historical telemetry replay
-- Schema evolution
-- Dependency-outage recovery
+**Observability path:** `Consumer/API -> OpenTelemetry -> Application Insights -> Azure Monitor`
 
-## Technology Direction
+See [`docs/architecture.md`](docs/architecture.md) for the expanded architecture.
 
-| Area                        | Technology                     |
-| --------------------------- | ------------------------------ |
-| Telemetry simulation        | Python                         |
-| Application services        | C# / .NET                      |
-| Operations API              | ASP.NET Core                   |
-| Telemetry streaming         | Azure Event Hubs               |
-| Maintenance messaging       | Azure Service Bus              |
-| Optional event distribution | Azure Event Grid               |
-| Cold telemetry              | Azure Blob Storage / Data Lake |
-| Deployment                  | Azure Container Apps           |
-| Infrastructure as Code      | Terraform                      |
-| Observability               | OpenTelemetry + Azure Monitor  |
+## 3. Engineering Highlights
 
-State-store and hot-telemetry technologies will be selected through documented architectural decisions rather than assumed in advance.
+- Deterministic Python telemetry simulation for CNC machines, compressors, and robots.
+- Reproducible late, duplicate, malformed, missing, overheating, and vibration-drift scenarios.
+- `machineId` Event Hubs partition key for per-machine stream affinity.
+- Eight Event Hubs partitions and dedicated consumer groups.
+- .NET `EventProcessorClient` with Blob-backed partition ownership and checkpoints.
+- Processing-before-checkpoint semantics.
+- Sequence-aware Cosmos DB projection preventing stale telemetry from regressing machine state.
+- ASP.NET Core current-state API and simple dashboard.
+- Deterministic `OVERHEAT` and `HIGH_VIBRATION` maintenance rules.
+- Versioned maintenance-command contract and deterministic command IDs.
+- Azure Service Bus duplicate detection, DLQ handling, and explicit re-drive tooling.
+- Event Hubs Capture plus isolated historical replay.
+- Containerized API/UI deployed to Azure Container Apps.
+- OpenTelemetry metrics for lag, event age, outcomes, checkpoints, and processing duration.
+- Controlled backpressure experiment demonstrating backlog growth and recovery.
+- Terraform-managed Azure infrastructure and automated Terraform tests.
+- Production-reference Entra ID, managed identity, RBAC, Private Link, and private DNS design.
 
-## Repository Structure
+## 4. Architecture and Service-Selection Decisions
 
-The repository will evolve approximately toward:
+### Event Hubs for telemetry
 
-```text
-IndustriePulse/
-|-- contracts/
-|-- docs/
-|   |-- adr/
-|   |   `-- README.md
-|   |-- benchmarks/
-|   |-- demo/
-|   `-- nfr.md
-|-- infra/
-|   `-- terraform/
-|-- simulator/
-|   `-- python/
-|-- src/
-|-- tests/
-|-- tools/
-|-- .gitignore
-|-- LICENSE
-`-- README.md
-```
+Telemetry is a high-volume ordered event stream rather than a work queue. Azure Event Hubs provides partitioned ingestion, independent consumer groups, retention, and Capture integration.
 
-Directories are added only when their corresponding implementation phase begins.
+`machineId` is used as the partition key so events for one machine retain partition affinity. Eight partitions provide parallelism while keeping the low-cost demonstration topology manageable.
 
-## Benchmarking Policy
+### Service Bus for maintenance commands
 
-IndustriePulse distinguishes between:
+Maintenance commands require queue semantics rather than telemetry-log semantics. Service Bus provides retries, duplicate detection, dead-lettering, and explicit message settlement.
 
-1. **Executed benchmarks** - workloads actually run and measured.
-2. **Production sizing exercises** - calculated capacity estimates based on documented assumptions.
+### Cosmos DB for current state
 
-Calculated production-scale results will not be presented as experimentally validated results.
+The API primarily needs the latest state for a machine rather than relational joins. Cosmos DB provides a natural document model using `machineId` as both document identity and partition key.
 
-## Documentation
+Sequence-aware writes ensure duplicate or out-of-order telemetry cannot overwrite newer state.
 
-- [Non-Functional Requirements and Workload Model](docs/nfr.md)
-- [Architecture Decision Records](docs/adr/README.md)
+### Blob Storage for checkpoints and replay
 
-Additional architecture, benchmark, replay, security, and demo documentation will be added as the corresponding implementation phases are completed.
+Blob Storage provides durable `EventProcessorClient` ownership/checkpoint state and inexpensive cold storage for captured telemetry.
 
-## License
+### Container Apps for the API/UI
 
-This project is licensed under the [MIT License](LICENSE).
+Azure Container Apps provides a container-based deployment model with Consumption economics appropriate for a short-lived portfolio environment.
 
-## P7 - Capture, cold storage, and historical replay
+### Terraform for infrastructure
 
-P7 adds durable cold storage for telemetry and an isolated pipeline for reprocessing historical events.
+Azure infrastructure is represented as code and validated with Terraform tests. The production-reference security topology is disabled by default so normal development validation remains inexpensive.
 
-### Architecture
+Architecture Decision Records: [`docs/adr`](docs/adr/README.md).
 
-```text
-Live simulator
-      |
-      v
-telemetry Event Hub
-      |
-      +----> live C# consumer
-      |
-      +----> Event Hubs Capture
-                  |
-                  v
-          Azure Blob Storage
-             Avro files
-                  |
-                  v
-          Python replay job
-                  |
-                  v
-       telemetry-replay Event Hub
-                  |
-                  v
-         replay-processor group
-```
+## 5. Security Model
 
-### Cold-storage design
+The project separates the inexpensive development topology from a stronger production-reference security model.
 
-The live `telemetry` Event Hub uses native Azure Event Hubs Capture rather than a custom archival consumer.
+### Development model
 
-The P7 development configuration uses:
+Short-lived demonstrations may use scoped connection strings/SAS credentials and public Azure endpoints. Resources are destroyed after evidence collection.
 
-- Azure StorageV2 with Standard LRS replication
-- Cool access tier
-- private `telemetry-capture` Blob container
-- Avro Event Hubs Capture format
-- 60-second capture interval
-- 10 MiB capture size limit
-- empty archives disabled
+### Production-reference model
 
-Blob Storage was selected instead of enabling ADLS Gen2 hierarchical namespace because P7 only requires durable cold storage and replay. The simpler Blob configuration keeps the portfolio deployment lower-cost and lower-complexity while leaving ADLS Gen2 as a future analytics option.
+The production design moves toward:
 
-### Replay isolation
-
-Historical telemetry is never replayed into the live `telemetry` Event Hub.
-
-Replay uses a dedicated `telemetry-replay` Event Hub and a dedicated `replay-processor` consumer group. This isolates historical processing from the live Cosmos DB current-state projection and Service Bus maintenance-command path.
-
-Replay authorization is also separated:
-
-- `telemetry-replay-sender`: Send only
-- `telemetry-replay-receiver`: Listen only
-
-### Python replay tooling
-
-The replay utility is implemented under `tools/replay/` and uses the dependencies declared in `simulator/python/pyproject.toml`.
-
-The replay job:
-
-1. enumerates Event Hubs Capture blobs;
-2. reads Capture Avro records using `fastavro`;
-3. extracts the original telemetry body;
-4. validates that `machineId` is present;
-5. republishes the original JSON payload to `telemetry-replay`;
-6. uses `machineId` as the replay partition key;
-7. annotates the broker event with replay metadata.
-
-Invalid captured records are rejected rather than republished.
-
-### Replay semantics
-
-The application-level telemetry payload is preserved, including the original `eventId`.
-
-Original Event Hubs broker metadata is not preserved. Replay creates new broker sequence numbers, offsets, enqueue timestamps, and partition metadata.
-
-Replay is therefore explicitly **at-least-once**. Re-running a historical batch can reproduce the same application event IDs, so replay consumers must remain idempotent where side effects are involved. No exactly-once guarantee is claimed.
-
-### Automated validation
-
-- Replay tests: **6 passed**
-- Simulator regression suite: **52 passed**
-- Terraform validation: **success**
-- Terraform tests: **4 passed, 0 failed**
-
-Terraform tests cover the Event Hubs module, machine-state store, maintenance messaging, and the P7 capture/replay infrastructure contract.
-
-### Live Azure proof
-
-A short-lived Azure deployment was used to prove the complete historical-processing path.
-
-A controlled batch of **12 telemetry events** was sent to the live `telemetry` Event Hub.
-
-Event Hubs Capture produced **8 Avro blobs** across the configured Event Hub partitions.
-
-The replay job then reported:
-
-```json
-{
-  "blobsScanned": 8,
-  "recordsSeen": 12,
-  "recordsReplayed": 12,
-  "recordsRejected": 0
-}
-```
-
-A separate consumer then verified the replayed batch through the `replay-processor` consumer group:
-
-```json
-{
-  "expectedCount": 12,
-  "uniqueEventIds": 12,
-  "verified": true
-}
-```
-
-The verified application event IDs were `p7-history-001` through `p7-history-012`.
-
-**P7 exit criterion: Historical batch reprocessed - PASS.**
-
-### Cost control
-
-The Azure resources used for P7 were temporary. After evidence collection:
-
-- Terraform state was empty
-- the development resource group no longer existed
-- runtime connection strings were removed from the PowerShell session
-
-The P7 live run demonstrates functional replay correctness. It is not presented as a production throughput benchmark.
-
-### P7 documentation
-
-- [ADR-010: Replay isolation](docs/adr/ADR-010-replay-isolation.md)
-- [P7 capture/replay evidence](docs/evidence/p7-capture-replay.md)
-
-## P8 - Azure Container Apps API/UI
-
-P8 deploys the IndustriePulse current-state API and lightweight machine dashboard to Azure Container Apps.
-
-### Application deployment
-
-The existing ASP.NET Core API is packaged as a production container using a multi-stage .NET 10 Docker build.
-
-The same application serves:
-
-- the current machine-state API;
-- a lightweight static operations dashboard;
-- the `/health` platform health endpoint.
-
-The dashboard queries:
-
-`GET /api/machines/{machineId}`
-
-and displays the current Cosmos DB-backed state for the requested machine.
-
-Keeping the API and dashboard in one container limits the deployment surface for the portfolio environment while preserving the existing HTTP API boundary.
-
-### Azure Container Apps
-
-Terraform provisions the P8 runtime using:
-
-- Azure Container Apps;
-- external HTTPS ingress;
-- target port `8080`;
-- single-revision mode;
-- Azure Container Registry Basic;
-- `0.25` vCPU per replica;
-- `0.5 GiB` memory per replica;
-- minimum replicas `0`;
-- maximum replicas `3`;
-- liveness and readiness probes using `/health`.
-
-The zero minimum allows the development application to scale to zero when idle. The maximum of three replicas bounds accidental development scale-out.
-
-Scale-to-zero applies to Container Apps compute and does not imply that the complete Azure environment is free. Dependent resources such as Azure Container Registry, Event Hubs, Service Bus, Cosmos DB, Storage, monitoring, and networking can incur charges independently.
-
-Cold-start latency after an idle scale-to-zero period is accepted for this development and portfolio workload.
-
-### Automated validation
-
-Final P8 validation completed successfully:
-
-- Terraform validation: **success**
-- Terraform tests: **5 passed, 0 failed**
-- .NET build: **success**
-- .NET tests: **26 passed, 0 failed**
-- production Docker image build: **success**
-- `git diff --check`: **no whitespace errors**
-
-The Container Apps Terraform tests verify the registry SKU, revision mode, ingress configuration, target port, replica limits, CPU, and memory configuration.
-
-### Live Azure proof
-
-A short-lived Azure deployment was used to verify the complete P8 runtime.
-
-The deployment demonstrated:
-
-- successful Azure Container Apps provisioning;
-- successful deployment of the `industriepulse-api:p8` image;
-- healthy public HTTPS ingress;
-- `/health` returning `healthy`;
-- dashboard HTTP `200`;
-- expected dashboard content served by ASP.NET Core;
-- successful Cosmos DB-backed current-state query through the deployed API.
-
-A deterministic machine-state document was inserted for deployment verification.
-
-The public API returned:
-
-```text
-machineId    : P8-DEMO-CNC-0001
-siteId       : SITE-P8
-machineType  : CNC
-temperatureC : 61.5
-vibrationMmS : 2.3
-sequence     : 1
-```
-
-This verified the deployed path:
-
-```text
-Browser / HTTPS client
-        |
-        v
-Azure Container Apps ingress
-        |
-        v
-IndustriePulse.Api
-        |
-        +----> Static operations dashboard
-        |
-        v
-Cosmos DB current machine state
-```
-
-**P8 exit criterion: Container Apps API/UI deployed and scale-to-zero development economics documented - PASS.**
-
-### Teardown and lifecycle hardening
-
-The Azure resources used for P8 were temporary and were destroyed after evidence collection.
-
-The initial teardown exposed an Event Hubs Capture dependency-ordering edge case. Capture storage had been removed before an Event Hub authorization-rule deletion, causing Azure to reject the operation while validating the stale Capture Blob destination.
-
-The affected Event Hub was removed and Terraform subsequently reconciled the out-of-band deletion and completed the teardown.
-
-Final verification confirmed:
-
-```text
-TERRAFORM_STATE_EMPTY=True
-RESOURCE_GROUP_EXISTS=false
-```
-
-The Terraform dependency graph was subsequently hardened so Event Hubs resources are destroyed before their Capture storage destination.
-
-No live P8 Azure infrastructure remained after evidence collection.
-
-### Security boundary
-
-P8 uses Azure Container Registry administrative credentials and a Cosmos DB connection string through Container Apps secret configuration as development simplifications.
-
-These are not presented as the target production security model.
-
-P11 will address managed identity, `AcrPull` role-based access, improved secret handling, and the private-network reference architecture.
-
-### P8 documentation
-
-- [ADR-011: Container Apps API/UI](docs/adr/ADR-011-container-apps-api-ui.md)
-- [P8 Container Apps deployment evidence](docs/evidence/p8-container-apps-deployment.md)
-
-## P9 - Azure Monitor Observability and Processing Lag
-
-P9 adds OpenTelemetry-based consumer observability and a Terraform-managed Azure Monitor dashboard.
-
-### Consumer metrics
-
-The telemetry consumer exports:
-
-- `consumer.events.processed`
-- `consumer.events.failed`
-- `consumer.checkpoints`
-- `consumer.processing.duration.ms`
-- `consumer.processing.lag.events`
-- `consumer.event.age.ms`
-
-Metrics use only the Event Hubs partition identifier as a dimension to keep metric cardinality bounded.
-
-Processing lag is calculated from the difference between the partition last-enqueued sequence number and the sequence number currently being processed, clamped to zero.
-
-This is a processing-position metric rather than a durable checkpoint-lag metric.
-
-### Azure Monitor
-
-Terraform provisions:
-
-- a Log Analytics workspace;
-- workspace-based Application Insights;
-- the `IndustriePulse - Consumer Observability` Azure Monitor Workbook.
-
-The workbook visualizes:
-
-- processing lag;
-- event age;
-- processing outcomes;
-- processing duration.
-
-OpenTelemetry histogram queries use the Application Insights pre-aggregated fields `valueMin`, `valueMax`, `valueSum`, and `valueCount`.
-
-### Live backlog evidence
-
-A short-lived Azure deployment was used for a controlled backlog experiment.
-
-A deterministic clean batch for 2,000 machines was published before the consumer started. Azure Monitor subsequently recorded processing lag while the consumer worked through the backlog.
-
-Observed partition aggregates included:
-
-- 252 samples with maximum lag of 253 events;
-- 237 samples with maximum lag of 236 events.
-
-Later metric windows recorded maximum lag values of 10, 8, and 1 events with minimum values reaching zero, demonstrating consumer catch-up.
-
-Azure Monitor also received event-age, processed-event, checkpoint, and processing-duration metrics.
-
-This workload is a functional observability proof rather than a production-throughput benchmark. Sustained throughput and backpressure are evaluated separately in P10.
-
-**P9 exit criterion: processing lag measurable in Azure Monitor - PASS.**
-
-### P9 documentation
-
-- [ADR-012: Azure Monitor observability and processing lag](docs/adr/ADR-012-observability-and-processing-lag.md)
-- [P9 observability and processing lag evidence](docs/evidence/p9-observability-lag.md)
-
-
-
-## P10 - Throughput and Backpressure Benchmarking
-
-P10 exercises producer throughput, controlled downstream slowdown, Event Hubs backlog growth, and recovery using explicit benchmark controls.
-
-### Benchmark controls
-
-The Python simulator now supports an optional target event rate and reports the actual achieved throughput instead of assuming the requested rate was reached.
-
-The telemetry consumer supports an optional Benchmark:ProcessingDelayMs setting. The setting defaults to zero and can inject a cancellable per-event processing delay for controlled backpressure experiments.
-
-### Executed benchmark
-
-The Azure benchmark used:
-
-- Azure Event Hubs Standard;
-- 1 throughput unit;
-- 8 telemetry partitions;
-- auto-inflate disabled;
-- the existing 	elemetry-processor consumer group;
-- Blob-backed EventProcessorClient checkpoints;
-- Cosmos DB state updates and rule evaluation in the consumer path;
-- Azure Monitor metrics for processing lag and event age.
-
-A local pacing validation targeted 100 events/second and emitted 200 events in 2.004 seconds, achieving 99.81 events/second.
-
-The Azure producer ceiling probe requested 1,000 events/second but emitted 500 events in 33.379 seconds, achieving only 14.98 events/second. The current Python Event Hubs sink sends one event synchronously per send operation, so the publisher became the limiting component before Event Hubs capacity was approached.
-
-This result is intentionally not presented as proof of either 1,000 events/second executed throughput or the Event Hubs service ceiling.
-
-### Controlled backpressure
-
-With Benchmark:ProcessingDelayMs=1000, the producer emitted 3,000 events in 176.611 seconds at 16.99 events/second while the delayed consumer processed approximately 366-416 events/minute, or about 6.1-6.9 events/second.
-
-Because the producer arrival rate exceeded the consumer service rate, measurable backlog accumulated in Event Hubs:
-
-- maximum captured processing lag reached 99 events on every partition;
-- average lag by partition was approximately 39-49 events;
-- maximum event age reached approximately 218 seconds.
-
-### Recovery
-
-After restoring Benchmark:ProcessingDelayMs=0, a fresh 80-event marker batch was processed across all eight partitions.
-
-Azure Monitor showed:
-
-- minimum lag of 0 on every partition;
-- maximum lag of only 0-4 events;
-- maximum marker event age of approximately 1.71 seconds.
-
-This demonstrates that the accumulated backlog drained and normal low-lag processing resumed.
-
-An exact uninterrupted recovery duration is not claimed because the first recovery background launcher incorrectly handled a DLL path containing spaces. The application itself was healthy, and the corrected launcher successfully completed the recovery proof.
-
-### Limits and tradeoffs
-
-The benchmark establishes several important boundaries:
-
-- the current synchronous Python publisher is not suitable for measuring the Event Hubs service throughput ceiling;
-- a future capacity test should use batching, asynchronous publishing, or concurrent producers;
-- eight Event Hubs partitions bound useful partition-level consumer parallelism for the current topology;
-- downstream processing capacity below ingress produces measurable lag and event-age growth;
-- Cosmos DB writes, rules, checkpoints, and downstream dependencies contribute to consumer service time;
-- auto-inflate remains disabled for benchmark repeatability and low development cost;
-- the executed benchmark is an engineering demonstration rather than production capacity certification;
-- the 1,000 events/second workload remains a reference sizing target rather than an executed throughput claim.
-
-**P10 exit criterion: throughput/backpressure benchmark executed and limits/tradeoffs documented - PASS.**
-
-### P10 documentation
-
-- [ADR-013: Throughput and backpressure benchmark strategy](docs/adr/ADR-013-throughput-and-backpressure.md)
-- [P10 throughput and backpressure benchmark evidence](docs/evidence/p10-throughput-backpressure.md)
-
-
-
-## P11 - Security and Private-Reference Design
-
-P11 defines the production-reference security boundary for IndustriePulse while preserving the inexpensive development deployment used by earlier phases.
-
-### Development and production-reference separation
-
-The development topology continues to support short-lived demonstrations using public Azure endpoints and scoped connection strings or SAS credentials.
-
-A new `security_reference_enabled` Terraform switch defaults to `false`. When explicitly enabled, Terraform models the stronger production-reference topology without changing normal development cost.
-
-### Identity and least privilege
-
-The reference architecture uses separate managed identities for the API and telemetry consumer.
-
-The API identity receives:
-
-- `AcrPull` for container image retrieval;
-- Cosmos DB Built-in Data Reader for machine-state queries.
-
-The telemetry-consumer identity receives:
-
-- Azure Event Hubs Data Receiver;
-- Storage Blob Data Contributor for checkpoints;
-- Cosmos DB Built-in Data Contributor for current-state updates;
-- Azure Service Bus Data Sender for maintenance commands.
-
-This avoids sharing broad application credentials across workloads.
-
-### Private-reference network
-
-The P11 Terraform reference models:
-
-- a dedicated VNet;
-- a delegated Container Apps subnet;
-- a separate private-endpoint subnet;
+- Microsoft Entra workload identity;
+- separate managed identities for the API and telemetry consumer;
+- least-privilege Azure RBAC;
+- Cosmos DB data-plane RBAC;
+- VNet-integrated workloads;
 - Event Hubs Private Link;
 - Service Bus Private Link;
 - Cosmos DB Private Link;
-- checkpoint Blob Storage Private Link;
-- telemetry capture Blob Storage Private Link;
-- corresponding private DNS zones and VNet links.
+- Blob Storage Private Link;
+- private DNS;
+- removal of shared registry credentials through managed identity and `AcrPull`;
+- disabling local authentication and public data-plane access after identity migration and private-path validation.
 
-Public network access and local or key authentication should be disabled only after workload identity migration and private-path validation. A private endpoint alone is not treated as sufficient isolation.
+The API and consumer use separate identities so compromise of one workload does not automatically grant the permissions of the other.
 
-### ACR tradeoff
+The P11 private topology is a **validated production-reference design**, not a claim that the entire private production path was deployed end-to-end.
 
-The development registry remains optimized for low cost. Managed identity plus `AcrPull` removes the need for registry administrative credentials in the production identity model, while stricter private registry networking remains a production option.
+Security documentation:
 
-### Threat model and access paths
+- [`docs/security/threat-model.md`](docs/security/threat-model.md)
+- [`docs/security/access-paths.md`](docs/security/access-paths.md)
+- [`docs/adr/ADR-014-security-and-private-connectivity.md`](docs/adr/ADR-014-security-and-private-connectivity.md)
 
-The P11 threat model covers spoofing, tampering, credential disclosure, maintenance-command abuse, checkpoint manipulation, denial of service, repudiation, and privilege escalation.
+## 6. Reliability / Failure Model
 
-Production-reference access paths are documented for telemetry ingestion, the consumer, Blob checkpoints, Cosmos DB, Service Bus, ACR, replay, DLQ/re-drive operations, Private Link, private DNS, and Azure control-plane administration.
+IndustriePulse deliberately uses **at-least-once processing** rather than claiming exactly-once delivery.
 
-**P11 exit criterion: access paths documented - PASS.**
+Reliability depends on several complementary mechanisms:
 
-### P11 documentation
+- deterministic event identifiers;
+- deterministic maintenance-command identifiers;
+- sequence-aware machine-state updates;
+- processing before checkpoint advancement;
+- checkpoint blocking after partition processing failure;
+- Service Bus duplicate detection;
+- explicit DLQ isolation and re-drive;
+- isolated historical replay.
 
-- [ADR-014: Entra identity and private connectivity reference architecture](docs/adr/ADR-014-security-and-private-connectivity.md)
-- [P11 threat model](docs/security/threat-model.md)
-- [P11 security access paths](docs/security/access-paths.md)
+### Consumer restart
 
+Event Hubs partition ownership and checkpoints are stored in Blob Storage. A restarted consumer can reacquire partitions and resume from durable progress.
 
+### Duplicate or stale telemetry
 
-## P12 - Portfolio Demo and Documentation
+Machine state advances only when an incoming sequence number is newer than the stored sequence. Duplicate and stale events therefore cannot regress the current-state projection.
 
-P12 converts the completed engineering project into a concise, reviewer-friendly portfolio artifact.
+### Poison maintenance message
 
-The phase adds:
+Messages that cannot be processed successfully can reach the Service Bus DLQ. The repository includes inspection and re-drive tooling plus an operational runbook.
 
-- a system-level architecture overview;
-- a 10-15 minute technical demo walkthrough;
-- a consolidated evidence index;
-- explicit separation of measured results, sizing targets, and reference architecture claims;
-- a reviewer-oriented README landing section;
-- a final repository validation path that does not require continuously running Azure resources.
+### Historical replay
 
-The demo deliberately uses captured evidence for expensive or short-lived Azure scenarios rather than requiring cloud infrastructure to remain provisioned solely for portfolio presentation.
+Captured telemetry is replayed through an isolated replay Event Hub/consumer path rather than silently sharing live processing progress.
 
-### P12 documentation
+### Known consistency boundary
+
+Cosmos DB state advancement and Service Bus maintenance-command publication are not atomic. A transactional outbox is a production-hardening option documented in ADR-007.
+
+## 7. Observability and SLOs
+
+The consumer emits OpenTelemetry metrics to Application Insights and Azure Monitor.
+
+Observed signals include:
+
+- processed events;
+- failed events;
+- checkpoints;
+- processing duration;
+- processing lag;
+- event age.
+
+The Azure Monitor workbook visualizes processing lag, event age, processing outcomes, and processing duration.
+
+The NFR model targets low normal processing latency and requires backlog to be measurable during downstream slowdown. The controlled benchmark demonstrated both lag growth and return to low-lag operation.
+
+Executed observability evidence: [`docs/evidence/p9-observability-lag.md`](docs/evidence/p9-observability-lag.md).
+
+## 8. Deployment and CI/CD
+
+Infrastructure is defined under `infra/terraform`.
+
+Terraform manages the development architecture including:
+
+- Event Hubs;
+- Service Bus;
+- Blob Storage;
+- Cosmos DB;
+- Azure Container Registry;
+- Azure Container Apps;
+- Application Insights;
+- Log Analytics;
+- Azure Monitor workbook.
+
+Terraform tests validate the infrastructure contracts without requiring every test to create live Azure resources.
+
+The repository currently demonstrates reproducible infrastructure, builds, tests, containerization, and deployment commands. A full GitHub Actions promotion pipeline is a logical production improvement rather than something this repository claims to have implemented.
+
+## 9. How to Run Locally
+
+### Prerequisites
+
+- Python 3.14-compatible environment;
+- .NET 10 SDK;
+- Terraform 1.15+ for infrastructure validation;
+- Azure CLI when running Azure demonstrations.
+
+### Python simulator tests
+
+```powershell
+Push-Location simulator\python
+& .\.venv\Scripts\python.exe -m pytest
+Pop-Location
+```
+
+### Build the .NET solution
+
+```powershell
+dotnet build .\IndustriePulse.slnx
+```
+
+### Run .NET tests
+
+```powershell
+dotnet test .\IndustriePulse.slnx --no-build
+```
+
+### Validate Terraform
+
+```powershell
+Push-Location infra\terraform
+terraform fmt -check -recursive
+terraform validate
+terraform test
+Pop-Location
+```
+
+The complete local validation path does not require provisioning Azure resources.
+
+## 10. How to Deploy a Low-Cost Azure Demo
+
+The Azure demo is intentionally designed to be temporary.
+
+### 1. Authenticate
+
+```powershell
+az login
+az account show
+```
+
+Confirm that the intended Azure subscription is selected before provisioning resources.
+
+### 2. Initialize Terraform
+
+```powershell
+Push-Location infra\terraform
+terraform init
+terraform validate
+terraform test
+```
+
+### 3. Review the deployment plan
+
+```powershell
+terraform plan -out="demo.tfplan"
+```
+
+Review the plan before applying it.
+
+### 4. Provision the development environment
+
+```powershell
+terraform apply "demo.tfplan"
+```
+
+### 5. Run the selected demonstration
+
+Use [`docs/demo/demo-script.md`](docs/demo/demo-script.md) as the walkthrough and the phase evidence documents for scenarios that do not need to be re-created during every review.
+
+The production-reference security topology remains disabled by default to avoid turning a portfolio demonstration into a higher-cost private-network deployment.
+
+## 11. Test and Benchmark Results
+
+### Automated regression
+
+The final repository regression completed successfully:
+
+| Suite | Result |
+| --- | ---: |
+| Python simulator | **55 passed** |
+| .NET tests | **34 passed, 0 failed** |
+| Terraform tests | **8 passed, 0 failed** |
+| Terraform validation | **Valid** |
+| .NET solution build | **Succeeded** |
+
+### Performance and backpressure
+
+| Measurement | Result | Interpretation |
+| --- | ---: | --- |
+| Local simulator benchmark | **~10,977 events/s** | Generation/serialization benchmark, not Azure throughput |
+| Modeled nominal workload | **~1,000 events/s** | Capacity target, not executed Azure throughput |
+| Local pacing validation | **99.81 events/s** | Producer pacing behaved as configured |
+| Azure synchronous publisher probe | **14.98 events/s** | Current publisher became the bottleneck before Event Hubs |
+| Controlled slowdown arrival rate | **16.99 events/s** | Arrival rate exceeded consumer service rate |
+| Deliberately slowed consumer | **~6.1-6.9 events/s** | Artificial one-second processing delay |
+| Maximum processing lag | **99 events/partition** | Backpressure became measurable |
+| Maximum event age | **~218 seconds** | Backlog increased processing age |
+| Recovery marker lag | **0-4 events** | Low-lag operation resumed |
+| Recovery marker max age | **~1.71 seconds** | Fresh-event processing returned to low age |
+
+The synchronous Python Event Hubs publisher is therefore **not** suitable for measuring the Event Hubs service throughput ceiling. A future capacity benchmark should use batching, asynchronous sends, or concurrent producers.
+
+Consolidated evidence: [`docs/demo/evidence-index.md`](docs/demo/evidence-index.md).
+
+## 12. Known Trade-offs / Production Improvements
+
+The project intentionally exposes its engineering boundaries rather than presenting the demonstration as a production-certified platform.
+
+### Publisher throughput
+
+The current Python Azure sink sends synchronously and becomes the bottleneck well below the modeled workload. Production benchmarking should use batching, async publishing, or multiple producers.
+
+### Checkpoint frequency
+
+Per-event checkpointing favors simple correctness semantics but increases storage operations. Production tuning should evaluate checkpoint batching against acceptable replay distance.
+
+### State + command atomicity
+
+Cosmos state advancement and Service Bus publication are not transactional together. A transactional outbox or equivalent pattern would close this consistency gap.
+
+### Partition scaling
+
+Eight Event Hubs partitions bound useful partition-level consumer parallelism. Production partition count should be selected from measured throughput, consumer concurrency, and future growth requirements.
+
+### Hot analytics
+
+The portfolio focuses on current-state queries, replay, and operational telemetry. A production implementation with substantial historical analytics requirements could add Azure Data Explorer or another dedicated analytical store.
+
+### Security migration
+
+Development credentials and public endpoints should be replaced by managed/workload identity, private data paths, and disabled local authentication after migration validation.
+
+### Container registry networking
+
+The development registry prioritizes low cost. A stricter production environment can evaluate Premium ACR with Private Link where private registry networking justifies the additional cost.
+
+### CI/CD
+
+A production repository should add automated GitHub Actions workflows for build, test, Terraform validation/plan, container publishing, environment promotion, and protected deployment approvals.
+
+## 13. Demo Walkthrough
+
+The portfolio demo is designed to be reviewed in approximately **10-15 minutes**.
+
+Recommended sequence:
+
+1. Explain the workload and architecture.
+2. Show deterministic Python telemetry generation.
+3. Explain Event Hubs partitioning and the checkpointed .NET consumer.
+4. Show sequence-aware Cosmos DB current state.
+5. Show telemetry rule -> Service Bus maintenance command.
+6. Show poison-message DLQ recovery.
+7. Show Event Hubs Capture and historical replay.
+8. Show the Container Apps API/UI evidence.
+9. Show Azure Monitor processing lag.
+10. Show the controlled backpressure and recovery results.
+11. Close with the Entra ID / Private Link production-reference security model.
+
+Full walkthrough: [`docs/demo/demo-script.md`](docs/demo/demo-script.md).
+
+Evidence index: [`docs/demo/evidence-index.md`](docs/demo/evidence-index.md).
+
+## 14. Resource Cleanup
+
+Azure resources used for portfolio validation should not remain provisioned unnecessarily.
+
+From `infra/terraform`, review the state before destruction:
+
+```powershell
+Push-Location infra\terraform
+terraform state list
+```
+
+Destroy the Terraform-managed development environment:
+
+```powershell
+terraform destroy
+```
+
+After destruction, verify that Terraform no longer tracks resources:
+
+```powershell
+terraform state list
+Pop-Location
+```
+
+For short-lived demonstrations, also verify the Azure resource group in the Azure portal or Azure CLI so manually created or Azure-generated dependent resources are not unintentionally left running.
+
+Local Terraform state, plans, benchmark logs, Python environments, build outputs, and simulator outputs are excluded from Git through `.gitignore`.
+
+---
+
+## Documentation
 
 - [Architecture overview](docs/architecture.md)
 - [Portfolio demo script](docs/demo/demo-script.md)
 - [Evidence index](docs/demo/evidence-index.md)
+- [Non-functional requirements](docs/nfr.md)
+- [Architecture Decision Records](docs/adr/README.md)
+- [Threat model](docs/security/threat-model.md)
+- [Security access paths](docs/security/access-paths.md)
+- [Service Bus DLQ/re-drive runbook](docs/runbooks/service-bus-dlq-redrive.md)
 
-**P12 exit criterion: portfolio-ready - PASS.**
+## License
 
-**Project status: all planned phases P0-P12 complete.**
+See [`LICENSE`](LICENSE).
