@@ -1,5 +1,5 @@
 variable "location" {
-  description = "Azure region for IndustriePulse P2 resources."
+  description = "Azure region for IndustriePulse resources."
   type        = string
   default     = "westeurope"
 }
@@ -33,7 +33,7 @@ variable "telemetry_partition_count" {
 
   validation {
     condition     = var.telemetry_partition_count == 8
-    error_message = "ADR-003 fixes the P2 telemetry Event Hub at 8 partitions."
+    error_message = "ADR-003 fixes the telemetry Event Hub at 8 partitions."
   }
 }
 
@@ -44,12 +44,12 @@ variable "telemetry_retention_days" {
 
   validation {
     condition     = var.telemetry_retention_days == 1
-    error_message = "ADR-003 fixes P2 Event Hubs retention at 1 day."
+    error_message = "ADR-003 fixes Event Hubs retention at 1 day."
   }
 }
 
 variable "api_image_tag" {
-  description = "Container image tag deployed to the P8 IndustriePulse API/UI."
+  description = "Container image tag deployed to the IndustriePulse API/UI."
   type        = string
   default     = "p8"
 
@@ -60,7 +60,7 @@ variable "api_image_tag" {
 }
 
 variable "security_reference_enabled" {
-  description = "Enable the P11 production-reference private networking and managed identity topology. Disabled by default to preserve low-cost development deployments."
+  description = "Enable the production-reference private networking and managed identity topology. Disabled by default to preserve low-cost development deployments."
   type        = bool
   default     = false
 }
