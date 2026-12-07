@@ -8,6 +8,9 @@ from industriepulse_simulator.runner import SimulatorRunner
 from industriepulse_simulator.sinks import TelemetrySink
 
 
+START_TIME = datetime(2026, 1, 1, tzinfo=UTC)
+
+
 class RecordingSink(TelemetrySink):
     def __init__(self) -> None:
         self.payloads: list[str] = []
@@ -22,6 +25,7 @@ class RecordingSink(TelemetrySink):
 
     def close(self) -> None:
         self.closed = True
+
 
 def create_runner(
     config: SimulatorConfig,
@@ -47,21 +51,9 @@ def test_runner_emits_machine_count_times_cycles() -> None:
         malformed_rate=0,
         missing_event_rate=0,
     )
+    runner, sink = create_runner(config, machine_count=10)
 
-    runner, sink = create_runner(
-        config,
-        machine_count=10,
-    )
-
-    stats = runner.run_cycles(
-        cycles=3,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
+    stats = runner.run_cycles(cycles=3, start_time_utc=START_TIME)
 
     assert stats.logical_events == 30
     assert stats.emitted_records == 30
@@ -77,32 +69,16 @@ def test_runner_assigns_sequence_per_cycle() -> None:
         malformed_rate=0,
         missing_event_rate=0,
     )
-
     runner, sink = create_runner(config)
 
-    runner.run_cycles(
-        cycles=3,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
+    runner.run_cycles(cycles=3, start_time_utc=START_TIME)
 
     sequences = [
         json.loads(payload)["sequence"]
         for payload in sink.payloads
     ]
 
-    assert sequences == [
-        1,
-        1,
-        2,
-        2,
-        3,
-        3,
-    ]
+    assert sequences == [1, 1, 2, 2, 3, 3]
 
 
 def test_runner_emits_identical_duplicate() -> None:
@@ -113,21 +89,9 @@ def test_runner_emits_identical_duplicate() -> None:
         malformed_rate=0,
         missing_event_rate=0,
     )
+    runner, sink = create_runner(config, machine_count=1)
 
-    runner, sink = create_runner(
-        config,
-        machine_count=1,
-    )
-
-    stats = runner.run_cycles(
-        cycles=1,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
+    stats = runner.run_cycles(cycles=1, start_time_utc=START_TIME)
 
     assert stats.logical_events == 1
     assert stats.emitted_records == 2
@@ -144,29 +108,13 @@ def test_runner_injects_late_timestamp() -> None:
         missing_event_rate=0,
         late_event_delay_seconds=30,
     )
+    runner, sink = create_runner(config, machine_count=1)
 
-    runner, sink = create_runner(
-        config,
-        machine_count=1,
-    )
-
-    stats = runner.run_cycles(
-        cycles=1,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
-
+    stats = runner.run_cycles(cycles=1, start_time_utc=START_TIME)
     payload = json.loads(sink.payloads[0])
 
     assert stats.late_events == 1
-    assert (
-        payload["timestampUtc"]
-        == "2025-12-31T23:59:30+00:00"
-    )
+    assert payload["timestampUtc"] == "2025-12-31T23:59:30+00:00"
 
 
 def test_runner_emits_malformed_payload() -> None:
@@ -177,22 +125,9 @@ def test_runner_emits_malformed_payload() -> None:
         malformed_rate=1,
         missing_event_rate=0,
     )
+    runner, sink = create_runner(config, machine_count=1)
 
-    runner, sink = create_runner(
-        config,
-        machine_count=1,
-    )
-
-    stats = runner.run_cycles(
-        cycles=1,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
-
+    stats = runner.run_cycles(cycles=1, start_time_utc=START_TIME)
     payload = json.loads(sink.payloads[0])
 
     assert stats.malformed_records == 1
@@ -207,21 +142,9 @@ def test_runner_skips_missing_event() -> None:
         malformed_rate=0,
         missing_event_rate=1,
     )
+    runner, sink = create_runner(config, machine_count=5)
 
-    runner, sink = create_runner(
-        config,
-        machine_count=5,
-    )
-
-    stats = runner.run_cycles(
-        cycles=2,
-        start_time_utc=datetime(
-            2026,
-            1,
-            1,
-            tzinfo=UTC,
-        ),
-    )
+    stats = runner.run_cycles(cycles=2, start_time_utc=START_TIME)
 
     assert stats.logical_events == 10
     assert stats.missing_events == 10
