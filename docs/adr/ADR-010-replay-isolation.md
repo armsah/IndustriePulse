@@ -1,123 +1,117 @@
-# ADR-010: Isolate Historical Telemetry Replay from the Live Pipeline
+# ADR-010: Historical Telemetry Replay Isolation
 
-- Status: Accepted
-- Phase: P7
-- Date: 2026-08-30
+**Status:** Accepted  
+**Date:** 2026-08-30
 
 ## Context
 
-IndustriePulse requires durable historical telemetry and a repeatable way to reprocess previously ingested events.
+IndustriePulse requires durable telemetry history and a controlled mechanism for reprocessing previously ingested events.
 
-Azure Event Hubs retention alone is not intended to be the long-term cold-storage mechanism for the platform. Historical replay must also avoid accidentally triggering normal live side effects such as current-state projection updates or maintenance commands.
+Event Hubs retention is not intended to provide long-term archival storage.
 
-P7 therefore needs both:
-
-1. durable capture of telemetry outside the live Event Hub; and
-2. an isolated replay destination for controlled historical processing.
+Historical replay must also avoid unintended changes to live machine state or the generation of live maintenance commands.
 
 ## Decision
 
-Use native Azure Event Hubs Capture to archive telemetry from the live `telemetry` Event Hub into a dedicated Azure Blob Storage container.
+Use **Azure Event Hubs Capture** to archive telemetry from the live `telemetry` Event Hub into Azure Blob Storage.
 
-The development configuration uses:
+Replay publishes historical events to a separate Event Hub named `telemetry-replay`, using the `replay-processor` consumer group.
 
-- Standard LRS StorageV2
-- Cool access tier
-- private `telemetry-capture` container
-- Event Hubs Capture using Avro
-- 60-second capture interval
-- 10 MiB size threshold
-- empty archives disabled
+### Capture configuration
 
-Historical replay is sent to a separate Event Hub named:
+| Setting          | Value                       |
+| ---------------- | --------------------------- |
+| Storage account  | Standard LRS StorageV2      |
+| Access tier      | Cool                        |
+| Container        | Private `telemetry-capture` |
+| Capture format   | Avro                        |
+| Capture interval | 60 seconds                  |
+| Size threshold   | 10 MiB                      |
+| Empty archives   | Disabled                    |
 
-`telemetry-replay`
+### Replay processing
 
-The replay Event Hub has its own consumer group:
+The Python replay utility:
 
-`replay-processor`
+1. Enumerates captured Avro blobs.
+2. Reads records using `fastavro`.
+3. Extracts the original telemetry payload.
+4. Validates the presence of `machineId`.
+5. Republishes the payload using `machineId` as the partition key.
+6. Adds replay metadata to the new broker event.
 
-The replay job:
+Replay credentials use separate send-only and listen-only permissions.
 
-1. enumerates captured Avro blobs;
-2. reads Event Hubs Capture records with `fastavro`;
-3. extracts the original telemetry payload from the Capture `Body`;
-4. validates that the payload contains a non-empty `machineId`;
-5. republishes the original payload using `machineId` as the Event Hubs partition key;
-6. annotates the replayed broker event with replay metadata.
+## Isolation and Ordering
 
-Replay credentials are separated into:
+Historical events are not republished into the live telemetry Event Hub.
 
-- send-only `telemetry-replay-sender`
-- listen-only `telemetry-replay-receiver`
+This prevents replay from unintentionally advancing live machine-state projections or triggering maintenance workflows.
 
-## Replay isolation
+The original telemetry payload is preserved, including its application-level `eventId` and `machineId`.
 
-Historical telemetry is not replayed into the live `telemetry` Event Hub.
+Using the original machine identifier maintains machine-scoped partition affinity in the replay Event Hub.
 
-This prevents the P7 replay proof from implicitly updating the live Cosmos DB current-state projection or emitting live maintenance commands through the P5/P6 path.
+Original broker metadata, including sequence number, offset, enqueue time, and partition identifier, is not preserved. The replay Event Hub assigns new broker metadata.
 
-Consumers intended for replay can instead attach explicitly to `telemetry-replay` using the `replay-processor` consumer group.
+Replay processing remains **at-least-once**. Consumers must tolerate duplicate application events when replay jobs are repeated.
 
-## Identity and ordering
+## Alternatives Considered
 
-The original telemetry JSON payload is preserved, including its application-level `eventId`.
+**Replay into the live Event Hub:** Rejected because historical processing could affect live state and maintenance workflows.
 
-The replay path also preserves the original `machineId` partition key so events for the same machine continue to map consistently to a partition.
+**Custom archival consumer:** Not selected because native Event Hubs Capture provides durable archival without an additional ingestion component.
 
-Replay does not preserve original Event Hubs broker metadata such as:
+**Azure Data Lake Storage Gen2:** Not required for the current replay workflow. Blob Storage provides sufficient functionality with lower configuration complexity.
 
-- sequence number
-- offset
-- enqueue time
-- original partition identifier
+ADLS Gen2 remains an option for future analytics requirements.
 
-Those values belong to the original broker ingestion and are regenerated when the historical event is published to the replay Event Hub.
+## Rationale
 
-## Delivery semantics
+Separating live and replay Event Hubs provides an explicit operational boundary.
 
-Replay remains at-least-once.
+Event Hubs Capture preserves telemetry beyond stream retention, while the isolated replay pipeline allows historical processing without sharing live consumer checkpoints or side effects.
 
-A replay job can be run more than once, so downstream replay processors must tolerate duplicate application-level events and use the existing `eventId` identity/idempotency strategy where required.
-
-No exactly-once guarantee is claimed.
-
-## Storage choice
-
-Azure Blob Storage was selected for the P7 development implementation rather than enabling Azure Data Lake Storage Gen2 hierarchical namespace.
-
-Blob Storage satisfies the P7 cold-storage and replay requirements with less configuration and lower operational complexity for the short-lived portfolio deployment.
-
-ADLS Gen2 remains a future option if analytics workloads require hierarchical namespace semantics.
+Preserving application identifiers supports deterministic processing and duplicate detection.
 
 ## Consequences
 
-Benefits:
+### Benefits
 
-- historical telemetry survives independently of Event Hubs retention;
-- replay is explicit and operationally isolated from the live pipeline;
-- the original application payload and machine partitioning semantics are retained;
-- Azure-native Capture avoids introducing a custom archival consumer.
+- Durable telemetry history independent of Event Hubs retention.
+- Isolation between live and replay processing.
+- Preservation of original application payloads.
+- Machine-scoped partition affinity.
+- No custom archival consumer required.
 
-Trade-offs:
+### Trade-offs
 
-- Event Hubs Capture adds cost while enabled;
-- Capture writes partitioned Avro objects rather than application-specific files;
-- replay generates new broker metadata;
-- replay consumers must remain duplicate tolerant;
-- the current replay utility scans selected Blob prefixes or the configured container rather than maintaining a replay catalog.
+- Event Hubs Capture introduces additional cost.
+- Captured data uses partitioned Avro files.
+- Replay creates new broker metadata.
+- Consumers must tolerate duplicate events.
+- The current utility scans Blob prefixes or containers rather than maintaining a replay catalog.
 
 ## Validation
 
-The P7 live validation deployed the stack temporarily and sent a controlled batch of 12 telemetry events.
+A controlled Azure validation used 12 telemetry events.
 
-Observed results:
+| Measurement                           | Result |
+| ------------------------------------- | -----: |
+| Captured Avro blobs                   |      8 |
+| Captured records read                 |     12 |
+| Historical records replayed           |     12 |
+| Rejected records                      |      0 |
+| Unique application event IDs verified |     12 |
+| Verification result                   | Passed |
 
-- 8 Event Hubs Capture Avro blobs
-- 12 captured records read
-- 12 historical records replayed
-- 0 rejected records
-- 12 unique application event IDs consumed from `telemetry-replay`
-- verifier result: `verified = true`
+The temporary Azure infrastructure was destroyed after validation.
 
-The Azure stack was destroyed after validation.
+These results demonstrate the controlled replay workflow, not sustained replay throughput at production scale.
+
+## References
+
+- [Architecture overview](../architecture.md)
+- [ADR-001: Messaging roles](ADR-001-messaging-roles.md)
+- [ADR-002: Partition-key strategy](ADR-002-event-hubs-partition-key.md)
+- [Replay validation evidence](../evidence/p7-capture-replay.md)
