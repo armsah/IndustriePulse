@@ -5,12 +5,12 @@ run "security_reference_disabled_by_default" {
 
   assert {
     condition     = var.security_reference_enabled == false
-    error_message = "P11 security reference mode must remain disabled by default for low-cost development deployments."
+    error_message = "Security reference mode must remain disabled by default for low-cost development deployments."
   }
 
   assert {
     condition     = length(azurerm_virtual_network.security_reference) == 0
-    error_message = "The P11 reference VNet must not be created in the default development configuration."
+    error_message = "The reference VNet must not be created in the default development configuration."
   }
 
   assert {
@@ -20,7 +20,7 @@ run "security_reference_disabled_by_default" {
 
   assert {
     condition     = length(azurerm_user_assigned_identity.api_runtime) == 0
-    error_message = "P11 managed identities must not add resources to the default development deployment."
+    error_message = "Managed identities must not add resources to the default development deployment."
   }
 }
 
