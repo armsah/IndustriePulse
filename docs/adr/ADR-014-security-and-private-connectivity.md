@@ -1,95 +1,115 @@
-# ADR-014: Entra Identity and Private Connectivity Reference Architecture
+# ADR-014: Identity and Private Connectivity
 
-- Status: Accepted
-- Date: 2026-08-31
-- Phase: P11
+**Status:** Accepted  
+**Date:** 2026-08-31
 
 ## Context
 
-Earlier IndustriePulse phases intentionally optimized Azure deployments for inexpensive, short-lived portfolio demonstrations. The development configuration therefore uses scoped connection strings or SAS authorization rules for several services, ACR administrative credentials, and public Azure PaaS endpoints.
+IndustriePulse uses cost-efficient Azure configurations for development and temporary validation.
 
-Those choices are useful for development but are not the intended production security boundary.
+These configurations include scoped connection strings, SAS authorization rules, Azure Container Registry administrator credentials, and public Azure service endpoints.
 
-P11 requires a security/private-reference design focused on Microsoft Entra ID and Azure Private Link, with a threat model and explicit access paths.
+While suitable for controlled development, these mechanisms are not the intended production security model.
+
+A production-oriented architecture requires workload-specific identities, least-privilege permissions, and private access to Azure data services.
 
 ## Decision
 
-IndustriePulse maintains two clearly distinguished security profiles.
+Maintain two distinct security profiles: a development configuration and an optional production-reference architecture.
 
-### Development profile
+### Development Configuration
 
-The existing inexpensive development topology remains the default. `security_reference_enabled` defaults to false so normal Terraform plans do not incur private networking resources or alter previously demonstrated workflows.
+The existing low-cost deployment remains the default.
 
-### Production-reference profile
+Terraform sets `security_reference_enabled = false`, avoiding additional private networking resources and preserving the demonstrated development workflows.
 
-When explicitly enabled, Terraform models:
+### Production-Reference Architecture
 
-- a dedicated private-reference VNet;
-- a private-endpoint subnet;
-- a delegated Container Apps subnet;
-- private DNS zones for Service Bus/Event Hubs, Blob Storage, and Cosmos DB;
-- Event Hubs, Service Bus, Cosmos DB, checkpoint Blob, and telemetry-capture Blob private endpoints;
-- separate API and telemetry-consumer managed identities;
-- AcrPull for the API runtime;
-- Event Hubs receiver, Service Bus sender, and Blob contributor RBAC for the consumer;
-- Cosmos DB data-plane Reader for the API;
-- Cosmos DB data-plane Contributor for the consumer.
+When explicitly enabled, Terraform defines:
 
-After application authentication is migrated to Entra ID and private connectivity is proven, a production deployment should disable local authentication and public data-plane access where supported.
+- A dedicated virtual network.
+- A subnet for private endpoints.
+- A delegated Azure Container Apps subnet.
+- Private DNS zones for Event Hubs, Service Bus, Blob Storage, and Cosmos DB.
+- Private endpoints for Event Hubs, Service Bus, Cosmos DB, checkpoint storage, and telemetry-capture storage.
+- Separate managed identities for the API and telemetry consumer.
 
-## Why separate identities
+The reference architecture assigns permissions according to workload responsibilities:
 
-Using separate API and consumer identities avoids a shared workload principal becoming a privilege aggregation point. The API needs read access to machine state and image-pull access. The consumer needs telemetry receive, checkpoint write, state write, and maintenance-command send privileges.
+| Workload           | Required access                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| API                | ACR `AcrPull` and Cosmos DB data-plane Reader                                                           |
+| Telemetry consumer | Event Hubs receiver, Service Bus sender, Blob Storage contributor, and Cosmos DB data-plane Contributor |
 
-## Why Private Link
+Following successful migration to Microsoft Entra ID authentication and verified private connectivity, production environments should disable local authentication and public data-plane access where supported.
 
-Private Link provides private IP-based access to supported Azure PaaS data planes. Combined with private DNS and disabled public network access, it removes production workload dependence on public service endpoints.
+## Identity and Network Boundaries
 
-A private endpoint by itself is not considered sufficient isolation: public network access must also be disabled after workload migration.
+### Separate Workload Identities
 
-## ACR decision
+The API requires image-pull permissions and read access to machine state.
 
-The existing registry remains on the inexpensive development tier. The production-reference identity model uses managed identity with AcrPull instead of registry administrative credentials.
+The telemetry consumer requires permissions to receive telemetry, maintain checkpoints, update machine state, and publish maintenance commands.
 
-Private registry networking is documented as a stricter production option rather than part of the default low-cost development resources.
+Separate identities prevent unrelated application components from sharing an unnecessarily broad permission set.
+
+### Private Connectivity
+
+Azure Private Link provides private IP-based connectivity to supported Azure services.
+
+Private endpoints must be combined with correct DNS resolution and appropriate network restrictions.
+
+**A private endpoint alone does not guarantee isolation.** Public network access must also be disabled after application connectivity has been verified.
+
+### Container Registry
+
+The development environment retains the lower-cost registry configuration.
+
+The production-reference design uses managed identity with `AcrPull` instead of registry administrator credentials.
+
+Private registry networking remains a separate production hardening option because it may require a higher registry tier and additional networking resources.
+
+## Alternatives Considered
+
+**Replace development authentication immediately:** Rejected because it would increase complexity and disrupt existing low-cost validation workflows.
+
+**Use connection strings with private networking only:** Rejected because shared credentials remain a security risk and do not provide workload-specific least privilege.
+
+**Use managed identities with public service endpoints:** Improves authentication but does not fully address public network exposure.
+
+**Enable private networking in every development deployment:** Rejected because the additional resources and costs are unnecessary for routine local testing.
 
 ## Consequences
 
-### Positive
+### Benefits
 
-- application secrets can be removed from production workload configuration;
-- permissions become workload-specific and auditable;
-- core data-plane services have documented private network paths;
-- development cost remains unchanged unless reference mode is explicitly enabled;
-- security architecture is testable through Terraform without provisioning Azure resources.
+- Workload-specific permissions and improved auditability.
+- Reduced dependence on application secrets.
+- Defined private connectivity paths for core Azure services.
+- Separate development and production security requirements.
+- Terraform-based validation without mandatory Azure provisioning.
 
-### Negative
+### Trade-offs
 
-- private networking adds DNS and routing complexity;
-- managed identity migration requires application code/configuration changes;
-- disabling public/local access must be sequenced carefully to avoid outages;
-- stricter private registry networking can require a more expensive registry tier;
-- private endpoints introduce additional Azure resources and cost.
+- Additional DNS, routing, and networking complexity.
+- Application configuration changes for managed identity authentication.
+- Careful migration sequencing before disabling public or local access.
+- Additional costs for private endpoints and supporting resources.
+- Potentially higher registry costs for private ACR connectivity.
 
-## Alternatives considered
+## Validation and Implementation Boundary
 
-### Replace all development authentication immediately
+The production-reference architecture is represented in Terraform and supporting security documentation.
 
-Rejected because it would unnecessarily destabilize previously proven phases and make short-lived portfolio demonstrations more expensive and harder to reproduce.
+Terraform validation can assess configuration structure and resource relationships without provisioning the complete environment.
 
-### Keep connection strings and rely only on network isolation
+The reference design does **not** establish that the full private connectivity path, managed identity authentication, and public-access restrictions have been deployed and verified together.
 
-Rejected because leaked shared credentials remain valuable and do not provide workload-specific least privilege.
+Production adoption requires integration testing of authentication, DNS resolution, private endpoints, workload connectivity, and access restrictions.
 
-### Use managed identity but keep all PaaS endpoints public
-
-Insufficient for the production-reference goal because identity hardening does not remove the public network attack surface.
-
-### Enable every private endpoint in normal development
-
-Rejected because P11 is a reference-design phase and the additional recurring resources are unnecessary for everyday local development.
-
-## Related documents
+## References
 
 - [Threat model](../security/threat-model.md)
 - [Security access paths](../security/access-paths.md)
+- [Architecture overview](../architecture.md)
+- [ADR-011: Azure Container Apps deployment](ADR-011-container-apps-api-ui.md)
