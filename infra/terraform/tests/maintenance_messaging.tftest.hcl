@@ -5,12 +5,12 @@ run "maintenance_messaging_contract" {
 
   assert {
     condition     = azurerm_servicebus_namespace.maintenance.sku == "Standard"
-    error_message = "P5 Service Bus namespace must use Standard SKU."
+    error_message = "Service Bus namespace must use Standard SKU."
   }
 
   assert {
     condition     = azurerm_servicebus_queue.maintenance_commands.name == "maintenance-commands"
-    error_message = "P5 maintenance command queue must be named maintenance-commands."
+    error_message = "Maintenance command queue must be named maintenance-commands."
   }
 
   assert {
@@ -55,16 +55,16 @@ run "maintenance_messaging_contract" {
 
   assert {
     condition     = azurerm_servicebus_queue_authorization_rule.maintenance_operations.send == true
-    error_message = "P6 maintenance operations rule must allow Send."
+    error_message = "Maintenance operations rule must allow Send."
   }
 
   assert {
     condition     = azurerm_servicebus_queue_authorization_rule.maintenance_operations.listen == true
-    error_message = "P6 maintenance operations rule must allow Listen."
+    error_message = "Maintenance operations rule must allow Listen."
   }
 
   assert {
     condition     = azurerm_servicebus_queue_authorization_rule.maintenance_operations.manage == false
-    error_message = "P6 maintenance operations rule must not allow Manage."
+    error_message = "Maintenance operations rule must not allow Manage."
   }
 }
