@@ -1,63 +1,39 @@
 import json
+from unittest.mock import MagicMock, patch
 
-from industriepulse_simulator.sinks import JsonlFileSink
+import pytest
+
+from industriepulse_simulator.sinks import AzureEventHubSink, JsonlFileSink
 
 
-def test_jsonl_sink_writes_one_payload_per_line(
-    tmp_path,
-) -> None:
+def test_jsonl_sink_writes_one_payload_per_line(tmp_path) -> None:
     output_file = tmp_path / "telemetry.jsonl"
-
     sink = JsonlFileSink(output_file)
 
-    sink.write(
-        '{"machineId":"CNC-00001","sequence":1}'
-    )
-
+    sink.write('{"machineId":"CNC-00001","sequence":1}')
     sink.close()
 
-    lines = output_file.read_text(
-        encoding="utf-8"
-    ).splitlines()
+    lines = output_file.read_text(encoding="utf-8").splitlines()
 
     assert len(lines) == 1
 
     payload = json.loads(lines[0])
-
     assert payload["machineId"] == "CNC-00001"
     assert payload["sequence"] == 1
 
 
-def test_jsonl_sink_creates_parent_directories(
-    tmp_path,
-) -> None:
-    output_file = (
-        tmp_path
-        / "nested"
-        / "directory"
-        / "telemetry.jsonl"
-    )
-
+def test_jsonl_sink_creates_parent_directories(tmp_path) -> None:
+    output_file = tmp_path / "nested" / "directory" / "telemetry.jsonl"
     sink = JsonlFileSink(output_file)
 
     sink.write('{"sequence":1}')
     sink.close()
 
     assert output_file.exists()
-from unittest.mock import MagicMock, patch
-
-import pytest
-
-from industriepulse_simulator.sinks import AzureEventHubSink
 
 
-@patch(
-    "industriepulse_simulator.sinks."
-    "EventHubProducerClient.from_connection_string"
-)
-def test_eventhub_sink_creates_producer(
-    from_connection_string,
-) -> None:
+@patch("industriepulse_simulator.sinks.EventHubProducerClient.from_connection_string")
+def test_eventhub_sink_creates_producer(from_connection_string) -> None:
     producer = MagicMock()
     from_connection_string.return_value = producer
 
@@ -74,13 +50,8 @@ def test_eventhub_sink_creates_producer(
     sink.close()
 
 
-@patch(
-    "industriepulse_simulator.sinks."
-    "EventHubProducerClient.from_connection_string"
-)
-def test_eventhub_sink_uses_machine_as_partition_key(
-    from_connection_string,
-) -> None:
+@patch("industriepulse_simulator.sinks.EventHubProducerClient.from_connection_string")
+def test_eventhub_sink_uses_machine_as_partition_key(from_connection_string) -> None:
     producer = MagicMock()
     from_connection_string.return_value = producer
 
@@ -106,13 +77,8 @@ def test_eventhub_sink_uses_machine_as_partition_key(
     sink.close()
 
 
-@patch(
-    "industriepulse_simulator.sinks."
-    "EventHubProducerClient.from_connection_string"
-)
-def test_eventhub_sink_requires_partition_key(
-    from_connection_string,
-) -> None:
+@patch("industriepulse_simulator.sinks.EventHubProducerClient.from_connection_string")
+def test_eventhub_sink_requires_partition_key(from_connection_string) -> None:
     producer = MagicMock()
     from_connection_string.return_value = producer
 
@@ -121,10 +87,7 @@ def test_eventhub_sink_requires_partition_key(
         eventhub_name="telemetry",
     )
 
-    with pytest.raises(
-        ValueError,
-        match="partition key",
-    ):
+    with pytest.raises(ValueError, match="partition key"):
         sink.write('{"sequence":1}')
 
     producer.send_event.assert_not_called()
@@ -132,13 +95,8 @@ def test_eventhub_sink_requires_partition_key(
     sink.close()
 
 
-@patch(
-    "industriepulse_simulator.sinks."
-    "EventHubProducerClient.from_connection_string"
-)
-def test_eventhub_sink_closes_producer(
-    from_connection_string,
-) -> None:
+@patch("industriepulse_simulator.sinks.EventHubProducerClient.from_connection_string")
+def test_eventhub_sink_closes_producer(from_connection_string) -> None:
     producer = MagicMock()
     from_connection_string.return_value = producer
 
