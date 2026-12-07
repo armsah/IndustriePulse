@@ -1,115 +1,118 @@
-# ADR-011: Deploy the API and Dashboard with Azure Container Apps
+# ADR-011: Azure Container Apps Deployment
 
-- Status: Accepted
-- Phase: P8
-- Decision date: 2026-08-30
+**Status:** Accepted  
+**Date:** 2026-08-30
 
 ## Context
 
-IndustriePulse needs a deployable HTTP surface for querying current machine state and presenting a lightweight operator dashboard.
+IndustriePulse requires an HTTP API for querying current machine state and a lightweight dashboard for displaying operational information.
 
-The application already exposes the current-state API backed by Azure Cosmos DB. P8 requires an Azure deployment model that is appropriate for a portfolio/demo environment while remaining representative of a production-oriented container platform.
+The development workload is intermittent, making continuously running application replicas unnecessarily expensive.
 
-The workload is intermittent in development. Keeping an application replica continuously allocated would provide little value during periods with no demo traffic.
+The deployment must support containerization, HTTPS access, health checks, and reproducible infrastructure configuration.
 
 ## Decision
 
-Deploy the ASP.NET Core API and static dashboard as a single containerized application on Azure Container Apps.
+Deploy the **ASP.NET Core API and static dashboard as one containerized application on Azure Container Apps**.
 
 The deployment uses:
 
-- an ASP.NET Core .NET 10 application;
-- static dashboard assets served from `wwwroot`;
-- external HTTPS ingress;
-- target port `8080`;
-- Azure Container Registry Basic for the application image;
-- a single active Container Apps revision;
-- `0.25` vCPU and `0.5 GiB` memory per replica;
-- minimum replicas `0`;
-- maximum replicas `3`;
-- `/health` as the liveness and readiness endpoint;
-- Cosmos DB configuration supplied to the container through environment configuration and an Azure Container Apps secret.
+| Setting            | Configuration                       |
+| ------------------ | ----------------------------------- |
+| Runtime            | ASP.NET Core / .NET 10              |
+| Dashboard          | Static assets served from `wwwroot` |
+| Container registry | Azure Container Registry Basic      |
+| Ingress            | External HTTPS                      |
+| Target port        | `8080`                              |
+| Revision mode      | Single                              |
+| CPU                | 0.25 vCPU per replica               |
+| Memory             | 0.5 GiB per replica                 |
+| Minimum replicas   | 0                                   |
+| Maximum replicas   | 3                                   |
+| Health endpoint    | `/health`                           |
+| State storage      | Azure Cosmos DB                     |
 
-The development environment uses Container Apps consumption-oriented serverless compute so that the API is eligible to scale to zero when idle.
+Cosmos DB configuration is supplied through environment settings and Container Apps secrets.
+
+The minimum replica count permits scale-to-zero behavior when the application is idle.
+
+## Alternatives Considered
+
+### Separate API and dashboard deployments
+
+Not selected because the dashboard is small and communicates directly with the existing API.
+
+A shared container reduces deployment and networking complexity without changing the API boundary.
+
+### Azure Kubernetes Service
+
+Not selected for the development environment because managing a Kubernetes cluster would introduce unnecessary operational complexity and cost.
+
+Container Apps provides managed ingress, revisions, health probes, and scaling without requiring direct cluster administration.
+
+### Continuously running application replicas
+
+Not selected because the demonstration workload is intermittent.
+
+Scale-to-zero is more appropriate for short-lived validation environments, accepting possible cold-start latency.
 
 ## Rationale
 
-### One API/UI container
+Azure Container Apps provides a managed deployment platform suited to the project's operational requirements and development budget.
 
-The dashboard is intentionally small and consumes the same API exposed by the backend. Serving the static files from ASP.NET Core avoids introducing a separate frontend deployment, CDN, storage website, or additional networking boundary during P8.
+Serving the dashboard from ASP.NET Core creates one deployable artifact.
 
-This keeps the deployment architecture proportional to the project while preserving a clear API boundary.
+The configured replica limits allow horizontal scaling while restricting unnecessary resource consumption.
 
-### Azure Container Apps
+Terraform defines the runtime configuration and supports reproducible deployment.
 
-Container Apps provides managed container execution, HTTPS ingress, revision management, probes, and horizontal scaling without requiring a Kubernetes cluster to be operated directly.
+## Security Considerations
 
-It is appropriate for the intermittent development/demo workload because an HTTP application can scale to zero.
+The development deployment uses Azure Container Registry administrator credentials stored as a Container Apps secret.
 
-### Scale limits
+This is a development simplification rather than the intended production authentication model.
 
-The Terraform configuration sets:
+Production hardening should replace administrator credentials with managed identity and the `AcrPull` role.
 
-- `min_replicas = 0`
-- `max_replicas = 3`
+Terraform state may contain sensitive infrastructure values and must remain protected.
 
-The zero minimum permits scale-to-zero behavior during idle periods. The maximum of three limits accidental development scale-out while still demonstrating horizontal scaling configuration.
-
-During live verification, Terraform state reported the configured minimum as `0` and maximum as `3`. The Azure CLI representation omitted the zero-valued minimum and returned `null`; Azure documents `0` as the default HTTP minimum replica count.
-
-### Development economics
-
-Scale-to-zero reduces the compute cost of the Container App itself when no replicas are running.
-
-This does **not** make the complete IndustriePulse Azure environment free. Azure Container Registry, Cosmos DB activity, Event Hubs, Service Bus, storage, logging, network features, request charges, or other dependent services can still incur charges.
-
-For that reason, P8 live infrastructure is deployed only long enough to collect deployment evidence and is then destroyed.
-
-### Registry authentication
-
-P8 enables the Azure Container Registry administrative credentials and supplies them to the Container App as a secret.
-
-This is deliberately a development simplification rather than the target production security design. A production deployment should use workload/managed identity with an appropriate `AcrPull` role and eliminate registry administrator credentials.
-
-Security hardening belongs to P11.
+The broader security architecture is documented in ADR-014.
 
 ## Consequences
 
-### Positive
+### Benefits
 
-- API and dashboard share one deployable artifact.
-- The same Docker image can be built locally and in Azure Container Registry.
-- HTTPS ingress is managed by Azure Container Apps.
-- Health probes provide an explicit platform health contract.
-- Development replicas can scale to zero.
-- Maximum replica count constrains development scale-out.
-- Terraform defines the runtime configuration reproducibly.
+- One deployable API and dashboard artifact.
+- Managed HTTPS ingress and health probes.
+- Scale-to-zero capability.
+- Configurable horizontal scaling.
+- Reproducible Terraform deployment.
+- No direct Kubernetes cluster management.
 
 ### Trade-offs
 
-- A request after scale-to-zero can experience cold-start latency.
-- The API and dashboard currently scale as one unit.
-- P8 registry authentication uses ACR administrative credentials.
-- The full application remains dependent on Cosmos DB and therefore scale-to-zero does not imply zero total platform cost.
-- Terraform state contains sensitive infrastructure values and must remain protected and uncommitted.
+- Cold starts may increase latency after idle periods.
+- API and dashboard scale together.
+- Development registry authentication uses administrator credentials.
+- Cosmos DB and other Azure dependencies can incur costs even when the application has no running replicas.
+- Terraform state requires secure handling.
+
+Scale-to-zero reduces application compute consumption but does not make the entire Azure environment free.
 
 ## Validation
 
-P8 validation demonstrated:
+The deployment was validated using temporary Azure infrastructure.
 
-- Terraform tests: `5 passed, 0 failed`;
-- .NET tests: `26 passed, 0 failed`;
-- successful local production Docker build;
-- successful image build/push to Azure Container Registry;
-- successful Azure Container Apps provisioning;
-- live `/health` response reporting `healthy`;
-- live dashboard returning HTTP `200`;
-- dashboard HTML containing the IndustriePulse title and Machine State interface;
-- Terraform state reporting `min_replicas = 0` and `max_replicas = 3`;
-- successful Cosmos-backed query for deterministic machine `P8-DEMO-CNC-0001`.
+| Validation                  | Result     |
+| --------------------------- | ---------- |
+| Terraform tests             | 5 passed   |
+| .NET tests                  | 26 passed  |
+| Production Docker build     | Successful |
+| Image build and ACR push    | Successful |
+| Container Apps provisioning | Successful |
+| `/health` endpoint          | Healthy    |
+| Dashboard HTTP response     | 200        |
+| Minimum replicas            | 0          |
+| Maximum replicas            | 3          |
 
-## Follow-up
-
-P9 adds production-oriented observability.
-
-P11 revisits registry and application authentication, secret handling, managed identities, and private-network reference architecture.
+| Cosmos DB
