@@ -1,112 +1,140 @@
-﻿# ADR-012: Azure Monitor observability and processing lag
+﻿# ADR-012: Observability and Processing Lag
 
-- Status: Accepted
-- Date: 2026-08-30
-- Phase: P9
+**Status:** Accepted  
+**Date:** 2026-08-30
 
 ## Context
 
-IndustriePulse needs operational visibility into the Event Hubs telemetry consumer. P9 requires Azure Monitor dashboards and, specifically, measurable processing lag.
+IndustriePulse requires operational visibility into telemetry processing, failures, checkpoints, and consumer backlog.
 
-Existing consumer metrics cover processed events, failures, checkpoints, and processing duration, but they do not show how far a consumer is behind the head of an Event Hubs partition.
+Processing duration alone does not indicate whether a consumer is keeping pace with incoming Event Hubs telemetry.
 
-The observability design must also avoid high-cardinality telemetry dimensions that would increase cost and reduce metric usability.
+The observability design must measure processing lag while controlling metric cardinality and monitoring costs.
 
 ## Decision
 
-The telemetry consumer exports OpenTelemetry metrics to a workspace-based Azure Application Insights resource backed by Log Analytics.
+Use **OpenTelemetry, Azure Application Insights, Log Analytics, and Azure Monitor Workbooks** for consumer observability.
 
 Terraform provisions:
 
-- a Log Analytics workspace,
-- a workspace-based Application Insights resource,
-- an Azure Monitor Workbook named `IndustriePulse - Consumer Observability`.
+- A Log Analytics workspace.
+- A workspace-based Application Insights resource.
+- An Azure Monitor Workbook named `IndustriePulse - Consumer Observability`.
 
-The consumer exports the following metrics:
+The telemetry consumer exports:
 
-- `consumer.events.processed`
-- `consumer.events.failed`
-- `consumer.checkpoints`
-- `consumer.processing.duration.ms`
-- `consumer.processing.lag.events`
-- `consumer.event.age.ms`
+| Metric                            | Purpose                                   |
+| --------------------------------- | ----------------------------------------- |
+| `consumer.events.processed`       | Successfully processed events             |
+| `consumer.events.failed`          | Processing failures                       |
+| `consumer.checkpoints`            | Checkpoint activity                       |
+| `consumer.processing.duration.ms` | Processing duration                       |
+| `consumer.processing.lag.events`  | Distance from the observed partition head |
+| `consumer.event.age.ms`           | Event age at processing time              |
 
-Metrics use only the Event Hubs partition identifier as a dimension. Machine IDs and event IDs are intentionally excluded to avoid high-cardinality metric series.
+Metrics use the Event Hubs partition identifier as a dimension.
 
-## Processing lag definition
+Machine IDs and event IDs are excluded to avoid high-cardinality metric series.
 
-For each processed Event Hubs event:
+## Processing Lag
+
+Processing lag is calculated for each processed event:
 
 ```text
 processingLagEvents =
     max(0, lastEnqueuedSequenceNumber - currentEventSequenceNumber)
-
 ```
 
-`lastEnqueuedSequenceNumber` is obtained from the Event Hubs partition last-enqueued-event properties.
+The last-enqueued sequence number comes from the Event Hubs partition's last-enqueued-event properties.
 
-This metric represents the consumer processing position relative to the currently observed partition head.
+This measures the consumer's processing position relative to the observed partition head.
 
-It is not a durable checkpoint-lag metric. After partition ownership changes, failures, or restarts, checkpoint position and currently observed processing position are related but not identical concepts.
+**Processing lag is not the same as durable checkpoint lag.** Checkpoint position may differ from processing position following failures, restarts, or ownership changes.
 
-## Event age definition
+## Event Age
 
-Event age is calculated from the Event Hubs broker enqueue timestamp:
+Event age is calculated using the broker enqueue timestamp:
 
 ```text
 eventAgeMs =
     max(0, currentUtcTime - brokerEnqueuedTimeUtc)
 ```
 
-This provides a wall-clock indication of how old telemetry is when it reaches application processing.
+Event age indicates how long telemetry has existed in Event Hubs before reaching application processing.
 
-## Azure Monitor histogram semantics
+It complements processing lag and processing-duration measurements.
 
-OpenTelemetry histograms are exported to Application Insights as pre-aggregated custom metrics.
+## Azure Monitor Aggregation
 
-Workbook queries therefore use:
+OpenTelemetry histogram measurements are exported as pre-aggregated Application Insights custom metrics.
 
-- `valueMax` for maximum histogram values,
-- `valueMin` for minimum histogram values,
-- `sum(valueSum) / sum(valueCount)` for weighted averages,
-- `sum(valueSum)` for aggregated counters.
+Workbook queries use:
 
-Using `avg(value)` or `max(value)` for histogram panels would incorrectly operate on pre-aggregated metric rows rather than the original measurements.
+| Calculation              | Aggregation                       |
+| ------------------------ | --------------------------------- |
+| Maximum                  | `valueMax`                        |
+| Minimum                  | `valueMin`                        |
+| Weighted average         | `sum(valueSum) / sum(valueCount)` |
+| Aggregated counter total | `sum(valueSum)`                   |
 
-## Workbook panels
+Applying `avg(value)` or `max(value)` directly to histogram metric rows would not correctly reproduce the underlying measurements.
 
-The Azure Monitor Workbook contains:
+## Dashboard
 
-1. Processing lag
-2. Event age
-3. Processing outcomes
-4. Processing duration
+The Azure Monitor Workbook displays:
 
-Processing lag is the primary P9 signal.
+1. Processing lag.
+2. Event age.
+3. Processing outcomes.
+4. Processing duration.
 
-## Cost considerations
+Together, these measurements support investigation of backlog accumulation, catch-up behavior, processing failures, and dependency slowdowns.
 
-The development environment uses:
+## Cost Constraints
 
-- Log Analytics `PerGB2018`,
-- 30-day retention,
-- a 0.5 GB daily ingestion quota,
-- short-lived Azure deployments for live evidence.
+The development monitoring configuration uses:
 
-This P9 deployment is a functional observability proof, not a production-capacity benchmark.
+| Setting                    | Value                                |
+| -------------------------- | ------------------------------------ |
+| Log Analytics pricing tier | `PerGB2018`                          |
+| Data retention             | 30 days                              |
+| Daily ingestion quota      | 0.5 GB                               |
+| Deployment model           | Temporary development infrastructure |
+
+Low-cardinality metrics and controlled ingestion limits help keep observability costs predictable.
 
 ## Consequences
 
-### Positive
+### Benefits
 
-- Processing backlog is directly observable.
-- Catch-up behavior can be observed as lag returns toward zero.
-- Event age distinguishes delayed telemetry from processing-duration problems.
-- Metrics remain low cardinality.
-- The dashboard is reproducible through Terraform.
+- Observable consumer backlog and recovery.
+- Separation of event age from processing duration.
+- Low-cardinality telemetry dimensions.
+- Reproducible monitoring infrastructure.
+- Consistent metrics across consumer processing operations.
 
-### Limitations
+### Trade-offs
 
-- Processing lag is not equivalent to durable checkpoint lag.
-- Application Insights metric export is aggregated rather than a raw event stream.
-- P9 validates observability behavior at development scale; throughput and sustained backpressure are addressed separately in P10.
+- Processing lag does not represent durable checkpoint position.
+- Exported histogram data is aggregated rather than individual measurements.
+- Monitoring introduces ingestion and storage costs.
+- Development-scale observability validation does not establish production throughput capacity.
+
+## Validation
+
+The observability implementation should demonstrate:
+
+- Metric export to Application Insights.
+- Correct lag and event-age calculations.
+- Workbook queries using appropriate histogram aggregation.
+- Visible lag growth during controlled slowdown.
+- Reduced lag after normal processing capacity returns.
+
+The monitoring configuration and controlled backpressure experiments provide supporting evidence but do not establish sustained production-scale performance.
+
+## References
+
+- [Architecture overview](../architecture.md)
+- [ADR-005: Event Hubs checkpointing](ADR-005-event-hubs-checkpointing.md)
+- [ADR-013: Throughput and backpressure](ADR-013-throughput-and-backpressure.md)
+- [Observability evidence](../evidence/p9-observability-lag.md)
