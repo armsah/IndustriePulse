@@ -31,11 +31,7 @@ class StdoutSink(TelemetrySink):
 class JsonlFileSink(TelemetrySink):
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self._path.open(
             mode="w",
             encoding="utf-8",
@@ -60,11 +56,9 @@ class AzureEventHubSink(TelemetrySink):
         connection_string: str,
         eventhub_name: str,
     ) -> None:
-        self._producer = (
-            EventHubProducerClient.from_connection_string(
-                conn_str=connection_string,
-                eventhub_name=eventhub_name,
-            )
+        self._producer = EventHubProducerClient.from_connection_string(
+            conn_str=connection_string,
+            eventhub_name=eventhub_name,
         )
 
     def write(
@@ -73,9 +67,7 @@ class AzureEventHubSink(TelemetrySink):
         partition_key: str | None = None,
     ) -> None:
         if partition_key is None:
-            raise ValueError(
-                "Azure Event Hubs requires a partition key"
-            )
+            raise ValueError("Azure Event Hubs requires a partition key")
 
         self._producer.send_event(
             EventData(payload),
