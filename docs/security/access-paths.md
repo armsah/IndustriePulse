@@ -1,89 +1,143 @@
 # IndustriePulse Security Access Paths
 
-**Phase:** P11
+## Purpose
 
-This document defines the intended production-reference authentication, authorization, and network path for each IndustriePulse workload.
+This document defines the intended production authentication, authorization, and network access paths for IndustriePulse workloads.
 
-## Access-path matrix
+The architecture uses Microsoft Entra ID, workload-specific permissions, and Azure Private Link to reduce reliance on shared credentials and public data-plane endpoints.
 
-| Source | Destination | Authentication | Authorization | Production network path |
-| --- | --- | --- | --- | --- |
-| Telemetry producer | Event Hubs telemetry hub | Microsoft Entra workload identity | Azure Event Hubs Data Sender | Approved factory/application network to Event Hubs private endpoint |
-| Telemetry consumer | Event Hubs telemetry hub | Managed identity | Azure Event Hubs Data Receiver | Container workload VNet to Event Hubs private endpoint |
-| Telemetry consumer | Checkpoint Blob Storage | Managed identity | Storage Blob Data Contributor | Container workload VNet to Blob private endpoint |
-| Telemetry consumer | Cosmos DB machine state | Managed identity | Cosmos DB Built-in Data Contributor | Container workload VNet to Cosmos DB private endpoint |
-| Telemetry consumer | Service Bus maintenance queue | Managed identity | Azure Service Bus Data Sender | Container workload VNet to Service Bus private endpoint |
-| API runtime | Cosmos DB machine state | Managed identity | Cosmos DB Built-in Data Reader | Container Apps VNet to Cosmos DB private endpoint |
-| API runtime | Azure Container Registry | Managed identity | AcrPull | Public registry endpoint in low-cost reference; private registry networking is a stricter production option |
-| Event Hubs Capture service | Telemetry capture Blob Storage | Azure service integration | Azure-managed capture authorization | Azure service path to capture storage; private endpoint provided for workload/replay access |
-| Replay worker/operator | Capture Blob Storage | Entra identity / managed identity | Scoped Blob data role | Approved network to Blob private endpoint |
-| Replay worker/operator | Replay Event Hub | Entra identity / managed identity | Scoped Event Hubs sender role | Approved network to Event Hubs private endpoint |
-| Operations/re-drive tool | Service Bus queue and DLQ | Entra operator/workload identity | Sender/Receiver roles only as required | Approved administrative network to Service Bus private endpoint |
-| Azure administrator / Terraform | Azure Resource Manager | Entra identity | Control-plane RBAC | Azure management endpoint |
+**Implementation boundary:** These paths describe a production-reference design. The complete private-network deployment has not been validated end to end.
 
-## Private DNS paths
+## Workload Access Matrix
 
-| Azure service | Private DNS zone |
-| --- | --- |
-| Event Hubs | `privatelink.servicebus.windows.net` |
-| Service Bus | `privatelink.servicebus.windows.net` |
-| Blob Storage | `privatelink.blob.core.windows.net` |
-| Cosmos DB for NoSQL | `privatelink.documents.azure.com` |
+| Source                  | Destination                   | Authentication                      | Required authorization                         |
+| ----------------------- | ----------------------------- | ----------------------------------- | ---------------------------------------------- |
+| Telemetry producer      | Event Hubs telemetry          | Entra workload identity             | Azure Event Hubs Data Sender                   |
+| Telemetry consumer      | Event Hubs telemetry          | Managed identity                    | Azure Event Hubs Data Receiver                 |
+| Telemetry consumer      | Checkpoint Blob Storage       | Managed identity                    | Storage Blob Data Contributor                  |
+| Telemetry consumer      | Cosmos DB machine state       | Managed identity                    | Cosmos DB Built-in Data Contributor            |
+| Telemetry consumer      | Service Bus maintenance queue | Managed identity                    | Azure Service Bus Data Sender                  |
+| API runtime             | Cosmos DB machine state       | Managed identity                    | Cosmos DB Built-in Data Reader                 |
+| API runtime             | Azure Container Registry      | Managed identity                    | `AcrPull`                                      |
+| Event Hubs Capture      | Capture Blob Storage          | Azure service integration           | Azure-managed capture authorization            |
+| Replay worker           | Capture Blob Storage          | Entra or managed identity           | Scoped Blob data role                          |
+| Replay worker           | Replay Event Hub              | Entra or managed identity           | Scoped Event Hubs sender role                  |
+| DLQ operations tool     | Service Bus queue and DLQ     | Entra operator or workload identity | Required Service Bus sender and receiver roles |
+| Terraform administrator | Azure Resource Manager        | Entra identity                      | Scoped control-plane RBAC                      |
 
-The P11 VNet links these zones to the private-reference network so Azure service hostnames resolve to private endpoint addresses for VNet-connected workloads.
+The API and telemetry consumer use separate identities to prevent unnecessary privilege sharing.
 
-## Identity boundaries
+## Network Access
 
-### API identity
+The production-reference architecture routes supported Azure data-plane connections through private endpoints.
 
-The API receives only the permissions it requires:
+| Connection                                       | Intended network path                                                 |
+| ------------------------------------------------ | --------------------------------------------------------------------- |
+| Telemetry producer → Event Hubs                  | Approved factory or application network → Event Hubs private endpoint |
+| Telemetry consumer → Event Hubs                  | Workload VNet → Event Hubs private endpoint                           |
+| Telemetry consumer → Blob Storage                | Workload VNet → Blob private endpoint                                 |
+| Telemetry consumer → Cosmos DB                   | Workload VNet → Cosmos DB private endpoint                            |
+| Telemetry consumer → Service Bus                 | Workload VNet → Service Bus private endpoint                          |
+| API → Cosmos DB                                  | Container Apps VNet → Cosmos DB private endpoint                      |
+| Replay worker → Blob/Event Hubs                  | Approved network → corresponding private endpoints                    |
+| DLQ operator → Service Bus                       | Approved administrative network → Service Bus private endpoint        |
+| Terraform administrator → Azure Resource Manager | Azure management endpoint                                             |
 
-- AcrPull on the API container registry;
+Container registry access may remain public in the lower-cost configuration. Private ACR networking is a stricter production option.
+
+The Event Hubs Capture service uses Azure-managed storage integration. Its service-side capture path must be validated separately from private endpoint access used by application workloads.
+
+## Private DNS Configuration
+
+The reference VNet uses the following Azure Private DNS zones:
+
+| Service             | Private DNS zone                     |
+| ------------------- | ------------------------------------ |
+| Event Hubs          | `privatelink.servicebus.windows.net` |
+| Service Bus         | `privatelink.servicebus.windows.net` |
+| Blob Storage        | `privatelink.blob.core.windows.net`  |
+| Cosmos DB for NoSQL | `privatelink.documents.azure.com`    |
+
+Private DNS zone links allow connected workloads to resolve supported Azure service hostnames to private endpoint addresses.
+
+A private endpoint alone does not prevent public access. Public network access must also be restricted after private connectivity has been verified.
+
+## Identity Boundaries
+
+### API
+
+The API requires:
+
+- `AcrPull` for the application image.
 - Cosmos DB Built-in Data Reader for machine-state queries.
 
-The API does not require Event Hubs receiver rights, Service Bus sender rights, or Blob checkpoint contributor rights.
+It does not require Event Hubs receiver permissions, Service Bus sender permissions, or checkpoint-storage write access.
 
-### Telemetry consumer identity
+### Telemetry Consumer
 
-The consumer receives:
+The consumer requires:
 
-- Azure Event Hubs Data Receiver on the telemetry Event Hub;
-- Storage Blob Data Contributor for checkpoint persistence;
-- Cosmos DB Built-in Data Contributor for monotonic machine-state updates;
-- Azure Service Bus Data Sender for maintenance commands.
+- Event Hubs Data Receiver for telemetry ingestion.
+- Storage Blob Data Contributor for checkpoints.
+- Cosmos DB Built-in Data Contributor for state updates.
+- Service Bus Data Sender for maintenance commands.
 
-The consumer does not receive ACR administrative credentials or broad Service Bus management access.
+It does not require registry administrator credentials or Service Bus management permissions.
 
-### Operational identities
+### Operations
 
-DLQ inspection and re-drive should use separate human or automation identities with only the Service Bus sender/receiver permissions required by the runbook. Production operators should not reuse the application managed identities.
+DLQ inspection and re-drive should use separate operator or automation identities.
 
-## Development versus production-reference path
+Grant only the Service Bus send and receive permissions required by the recovery workflow.
 
-| Concern | Current dev path | Production-reference target |
-| --- | --- | --- |
-| Event Hubs auth | Scoped SAS authorization rules | Entra identity + Event Hubs RBAC |
-| Service Bus auth | Scoped SAS authorization rules | Entra identity + Service Bus RBAC |
-| Cosmos API auth | Connection string | Managed identity + Cosmos data-plane RBAC |
-| Checkpoint Blob auth | Connection string | Managed identity + Blob data RBAC |
-| ACR pull | Admin username/password | Managed identity + AcrPull |
-| PaaS network | Public endpoints | Private Link + private DNS |
-| Container Apps ingress | Public HTTPS for demo | Public or private ingress according to product requirements, protected by application authentication |
-| Local authentication | Enabled for development | Disabled after Entra migration where supported |
+Production operators should not reuse application identities.
 
-## Migration order
+## Development and Production Configuration
 
-1. Create workload identities.
-2. Assign least-privilege RBAC.
-3. Update applications to use Entra credentials instead of secrets.
-4. Establish VNet integration, private endpoints, and private DNS.
-5. Validate each private data path.
-6. Disable public network access on protected PaaS services.
-7. Disable local/key-based authentication where supported.
-8. Remove obsolete connection strings, SAS policies, and ACR administrative credentials.
+| Concern                | Development configuration | Production-reference target                                           |
+| ---------------------- | ------------------------- | --------------------------------------------------------------------- |
+| Event Hubs             | Scoped SAS rules          | Entra identity and Event Hubs RBAC                                    |
+| Service Bus            | Scoped SAS rules          | Entra identity and Service Bus RBAC                                   |
+| Cosmos DB              | Connection string         | Managed identity and Cosmos data-plane RBAC                           |
+| Checkpoint storage     | Connection string         | Managed identity and Blob data RBAC                                   |
+| ACR image pull         | Administrator credentials | Managed identity and `AcrPull`                                        |
+| PaaS connectivity      | Public endpoints          | Private Link and private DNS                                          |
+| Container Apps ingress | Public HTTPS              | Public or private ingress with appropriate application authentication |
+| Local authentication   | Enabled where needed      | Disabled after migration where supported                              |
 
-This order avoids locking workloads out before their replacement identity and network paths are proven.
+The development configuration remains optimized for temporary, low-cost Azure validation.
 
-## Exit criterion
+The production-reference model defines the intended security controls without claiming that every control has been deployed.
 
-**P11 exit criterion: access paths documented - PASS.**
+## Migration Sequence
+
+1. Create separate workload identities.
+2. Assign least-privilege RBAC permissions.
+3. Configure applications to authenticate using Entra credentials.
+4. Establish VNet connectivity, private endpoints, and private DNS.
+5. Verify authentication, name resolution, and connectivity for each workload.
+6. Disable public data-plane access where supported.
+7. Disable local or key-based authentication where supported.
+8. Remove obsolete connection strings, SAS policies, and registry administrator credentials.
+
+This sequence reduces the risk of losing service access before replacement identity and network paths have been validated.
+
+## Validation Requirements
+
+Before production adoption, verify:
+
+- Each workload can authenticate using its assigned identity.
+- RBAC permissions allow required operations and reject unauthorized actions.
+- Private DNS resolves service endpoints correctly.
+- Workloads can access required services through private networking.
+- Public access restrictions do not interrupt approved traffic.
+- Event Hubs Capture remains functional with the selected storage-network configuration.
+- Application access and operational actions are auditable.
+
+Terraform configuration validation alone does not establish that these runtime requirements have been met.
+
+## References
+
+- [ADR-014: Identity and private connectivity](../adr/ADR-014-security-and-private-connectivity.md)
+- [Threat model](threat-model.md)
+- [Architecture overview](../architecture.md)
