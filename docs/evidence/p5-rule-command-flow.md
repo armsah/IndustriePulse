@@ -1,147 +1,160 @@
-# P5 Evidence: Rule Engine to Maintenance Command Flow
+# Maintenance Rule and Command Flow Evidence
 
-## Exit criterion
+## Objective
 
-**P5 exit criterion:** Rule -> command flow works.
+Validate the end-to-end generation of Azure Service Bus maintenance commands from Event Hubs telemetry.
 
-Status: **Satisfied**
+**Result:** Successfully demonstrated using live Azure services.
 
-A live Azure test successfully exercised:
+The validated processing path was:
 
-`Event Hubs -> telemetry consumer -> Cosmos DB state advance -> threshold rule engine -> Azure Service Bus maintenance command`
+```text
+Event Hubs → .NET consumer → Cosmos DB → Rule engine → Service Bus
+```
 
-## Rule engine
+## Rule Engine
 
-P5 implements deterministic threshold rules:
+The implementation uses deterministic threshold rules:
 
 | Rule | Condition | Severity | Action |
 | --- | --- | --- | --- |
 | `OVERHEAT` | `temperatureC >= 85.0` | `Critical` | `InspectCoolingSystem` |
 | `HIGH_VIBRATION` | `vibrationMmS >= 7.0` | `Warning` | `InspectMachine` |
 
-Commands use schema version `1.0`.
-
-The command contract is stored in:
-
-`contracts/maintenance-command.v1.json`
+Maintenance commands use schema version `1.0`, defined in [maintenance-command.v1.json](../../contracts/maintenance-command.v1.json).
 
 Command identity is deterministic:
 
-`commandId = SHA256(eventId + ":" + ruleId)`
+```text
+commandId = SHA256(eventId + ":" + ruleId)
+```
 
-The same value is used as the Azure Service Bus `MessageId`.
+The resulting identifier is also used as the Service Bus `MessageId`.
 
-## Consumer behavior
+## Processing Behavior
 
 The telemetry consumer:
 
-1. validates the telemetry event;
-2. attempts to advance the current machine-state projection;
-3. evaluates maintenance rules only when state advances;
-4. publishes resulting Service Bus commands;
-5. checkpoints Event Hubs only after successful publication.
+1. Validates the incoming telemetry.
+2. Attempts to advance the machine-state projection.
+3. Evaluates rules only when machine state advances.
+4. Publishes matching maintenance commands.
+5. Advances the Event Hubs checkpoint after successful processing.
 
-Stale or duplicate telemetry does not regenerate maintenance commands.
+Stale and duplicate telemetry does not generate additional commands.
 
-A Service Bus publication failure prevents Event Hubs checkpoint advancement.
+If Service Bus publication fails, the Event Hubs checkpoint does not advance.
 
-## Automated validation
+## Automated Validation
 
-Final .NET validation:
+### .NET Tests
 
-- 24 tests executed
-- 24 succeeded
-- 0 failed
-- 0 skipped
+| Measurement | Result |
+| --- | ---: |
+| Executed | 24 |
+| Passed | 24 |
+| Failed | 0 |
+| Skipped | 0 |
 
-The tests cover:
+Tests covered normal telemetry, both threshold rules, simultaneous matches, deterministic command identifiers, JSON serialization, publication behavior, checkpoint handling, and stale-event suppression.
 
-- no command for normal telemetry;
-- overheat command generation;
-- high-vibration command generation;
-- simultaneous rule matches;
-- deterministic command identity;
-- maintenance-command JSON contract serialization;
-- command publication from the telemetry consumer;
-- publication failure preventing checkpoint advancement;
-- stale telemetry suppressing command publication.
+### Terraform Validation
 
-Final Terraform validation:
+| Check | Result |
+| --- | --- |
+| `terraform fmt -check -recursive` | Passed |
+| `terraform validate` | Passed |
+| `terraform test` | **3 passed, 0 failed** |
 
-- `terraform fmt -check -recursive`: passed
-- `terraform validate`: passed
-- `terraform test`: 3 passed, 0 failed
+Terraform tests verified the Service Bus queue configuration and scoped authorization rules.
 
-The Service Bus Terraform test verifies queue configuration and least-privilege authorization rules.
+These are results from the recorded validation runs, not newly executed tests.
 
-## Live Azure proof
+## Azure Integration Validation
 
-A short-lived Azure deployment was used for P5 validation.
+A temporary Azure deployment used the following Service Bus configuration:
 
-The Service Bus queue was configured with:
+| Setting | Value |
+| --- | --- |
+| Namespace tier | Standard |
+| Queue | `maintenance-commands` |
+| Duplicate detection | Enabled |
+| Duplicate-detection window | 10 minutes |
+| Maximum delivery count | 10 |
+| Dead-letter on expiration | Enabled |
+| Consumer authorization | Send-only |
+| Validation receiver authorization | Listen-only |
 
-- Standard Service Bus namespace;
-- queue `maintenance-commands`;
-- duplicate detection enabled;
-- 10-minute duplicate-detection history;
-- maximum delivery count 10;
-- dead-lettering on message expiration enabled;
-- send-only producer authorization;
-- listen-only validation receiver authorization.
+### Test Event
 
-A deterministic live telemetry probe published:
+The following deterministic telemetry event was published to Azure Event Hubs:
 
-- event: `p5-live-overheat-001`
-- machine: `P5-LIVE-CNC-0001`
-- sequence: `1`
-- temperature: `96.0 C`
+| Field | Value |
+| --- | --- |
+| `eventId` | `p5-live-overheat-001` |
+| `machineId` | `P5-LIVE-CNC-0001` |
+| `sequence` | `1` |
+| `temperatureC` | `96.0` |
 
-The running C# telemetry consumer processed the Event Hubs record and emitted a maintenance command.
+The running .NET consumer processed the event, advanced machine state, matched the `OVERHEAT` rule, and published a maintenance command.
 
-The command was then received using the listen-only Service Bus credential and validated successfully:
+### Verified Maintenance Command
 
-- `schemaVersion`: `1.0`
-- `ruleId`: `OVERHEAT`
-- `eventId`: `p5-live-overheat-001`
-- `machineId`: `P5-LIVE-CNC-0001`
-- `sequence`: `1`
-- `severity`: `Critical`
-- `action`: `InspectCoolingSystem`
+The command was retrieved from Service Bus using a separate listen-only credential.
 
-This establishes the P5 rule-to-command flow using live Azure services rather than a mocked transport.
+| Field | Verified value |
+| --- | --- |
+| `schemaVersion` | `1.0` |
+| `ruleId` | `OVERHEAT` |
+| `eventId` | `p5-live-overheat-001` |
+| `machineId` | `P5-LIVE-CNC-0001` |
+| `sequence` | `1` |
+| `severity` | `Critical` |
+| `action` | `InspectCoolingSystem` |
 
-## Security evidence
+This demonstrates actual Event Hubs-to-Service Bus command publication rather than a mocked messaging workflow.
 
-The telemetry consumer used a queue authorization rule with only `Send`.
+## Security and Cleanup
 
-The validation receiver used a separate queue authorization rule with only `Listen`.
+The telemetry consumer used a Service Bus authorization rule with **Send** permissions only.
 
-No connection strings or keys are committed to the repository.
-
-## Teardown
+The validation receiver used a separate **Listen** authorization rule.
 
 After validation:
 
-- the telemetry consumer was stopped;
-- runtime secrets were cleared from the shell;
-- Terraform destroy completed;
-- `terraform state list` returned no resources;
-- Azure reported that the resource group no longer existed.
+- The telemetry consumer was stopped.
+- Runtime credentials were cleared from the shell.
+- Terraform destroyed the temporary resources.
+- `terraform state list` returned no resources.
+- Azure confirmed the resource group no longer existed.
 
-The P5 Azure environment therefore does not remain deployed after evidence collection.
+No credentials or connection strings were committed to the repository.
 
-## Known consistency limitation
+## Consistency Limitation
 
-The Cosmos DB state update and Service Bus publication are not atomic.
+**Cosmos DB state advancement and Service Bus publication are not atomic.**
 
-State currently advances before command publication. If the state write succeeds and the Service Bus send subsequently fails, Event Hubs does not checkpoint the record. A later redelivery can nevertheless see the already-advanced sequence and suppress regeneration of the command.
+Machine state is persisted before maintenance-command publication.
 
-P5 therefore does not claim exactly-once processing or atomic state-and-command persistence.
+If the state update succeeds but Service Bus publication fails, Event Hubs does not checkpoint the event.
 
-A transactional-outbox or equivalent command-intent mechanism is a future hardening option.
+However, after redelivery, the persisted sequence may cause the event to be classified as stale, preventing regeneration of the maintenance command.
 
-## P6 boundary
+This creates a potential lost-command scenario.
 
-P5 provisions Service Bus delivery-count and dead-letter-related queue settings, but it does not yet implement or demonstrate the complete poison-message -> DLQ -> inspection -> re-drive workflow.
+The implementation therefore does not guarantee exactly-once processing or atomic state-and-command persistence.
 
-That work remains P6.
+A transactional outbox or equivalent durable command-intent mechanism would address this consistency gap.
+
+## Scope of Validation
+
+This experiment establishes successful rule-driven command publication and verifies configured retry and dead-letter settings.
+
+It does not independently demonstrate the complete dead-letter inspection and re-drive workflow. That workflow is documented in the separate [DLQ recovery evidence](p6-dlq-redrive.md).
+
+## References
+
+- [ADR-007: Maintenance-command idempotency](../adr/ADR-007-maintenance-command-idempotency.md)
+- [ADR-009: Maintenance-command retry and DLQ recovery](../adr/ADR-009-maintenance-command-retry-dlq.md)
+- [DLQ recovery evidence](p6-dlq-redrive.md)
+- [Evidence index](../demo/evidence-index.md)
