@@ -1,105 +1,163 @@
 # IndustriePulse Threat Model
 
-**Phase:** P11
+## Scope
 
-**Scope:** Telemetry ingestion, stream processing, machine-state persistence, maintenance messaging, cold capture/replay, API/UI hosting, container image delivery, and operational access.
+This threat model covers IndustriePulse telemetry ingestion, stream processing, machine-state storage, maintenance messaging, historical replay, API hosting, container image delivery, and operational access.
 
-## Security objectives
+It distinguishes the implemented development configuration from the intended production security architecture.
 
-- prevent unauthorized telemetry publication and consumption;
-- prevent unauthorized machine-state reads or writes;
-- prevent unauthorized maintenance-command publication, consumption, or re-drive;
-- prevent disclosure of Azure credentials, connection strings, keys, or tokens;
-- constrain application access using workload identity and least-privilege RBAC;
-- restrict production data-plane traffic to approved private access paths;
-- preserve availability and replayability without granting unnecessarily broad privileges;
-- retain observable and auditable control-plane and data-plane access.
+**Implementation boundary:** The production-reference controls are documented and represented in Terraform but have not been validated as a complete private deployment.
 
-## Assets
+## Security Objectives
 
-| Asset | Security concern |
-| --- | --- |
-| Live machine telemetry | Integrity, confidentiality, availability |
-| Event Hubs checkpoints | Integrity and availability |
-| Current machine state | Integrity and confidentiality |
-| Maintenance commands | Integrity, authorization, availability |
-| Dead-letter messages | Confidentiality and controlled recovery |
-| Captured telemetry | Confidentiality, integrity, retention |
-| Container images | Supply-chain integrity |
-| Azure identities and RBAC | Privilege control |
-| Monitoring data | Operational confidentiality and integrity |
-| Infrastructure state/configuration | Sensitive metadata and privilege boundary |
+The architecture aims to:
 
-## Trust boundaries
+- Prevent unauthorized telemetry publication and consumption.
+- Protect machine-state and maintenance-command integrity.
+- Restrict access to historical telemetry and dead-lettered messages.
+- Minimize exposure of credentials, connection strings, keys, and tokens.
+- Apply workload-specific identities and least-privilege authorization.
+- Restrict production data-plane traffic to approved network paths.
+- Preserve service availability and recovery capabilities.
+- Support auditing of security-sensitive operations.
 
-1. Factory or simulator producer to Azure ingestion.
-2. Azure Event Hubs to the telemetry consumer.
-3. Consumer workload to checkpoint Blob Storage.
-4. Consumer workload to Cosmos DB.
-5. Consumer workload to Service Bus.
-6. API runtime to Cosmos DB.
-7. Container Apps runtime to Azure Container Registry.
-8. Azure workloads to Private Link endpoints and private DNS.
-9. Human operator or CI/CD identity to the Azure control plane.
+## Protected Assets
 
-## Threat analysis
+| Asset                             | Primary security concern                    |
+| --------------------------------- | ------------------------------------------- |
+| Live telemetry                    | Integrity, confidentiality, availability    |
+| Event Hubs checkpoints            | Integrity and recovery                      |
+| Machine current state             | Integrity and confidentiality               |
+| Maintenance commands              | Authorization and integrity                 |
+| Dead-lettered messages            | Confidentiality and controlled recovery     |
+| Captured telemetry                | Confidentiality, integrity, retention       |
+| Container images                  | Software supply-chain integrity             |
+| Azure identities and RBAC         | Privilege control                           |
+| Monitoring data                   | Operational confidentiality and integrity   |
+| Terraform state and configuration | Sensitive information and access boundaries |
 
-| STRIDE category | Example threat | Primary mitigation | Residual risk |
-| --- | --- | --- | --- |
-| Spoofing | Attacker publishes telemetry as a legitimate producer | Microsoft Entra workload identity, scoped Event Hubs Data Sender role, TLS | Compromised producer identity can still send until revoked |
-| Spoofing | Workload impersonates the API or consumer | Separate managed identities per workload | Identity compromise remains possible |
-| Tampering | Unauthorized machine-state mutation | Cosmos DB data-plane RBAC; consumer gets contributor, API gets reader | Authorized consumer bugs can still write bad state |
-| Tampering | Maintenance command modification or injection | Service Bus Data Sender scoped to intended workload; deterministic command identity | Legitimate sender compromise remains impactful |
-| Tampering | Checkpoint manipulation causes skipped or replayed work | Blob data RBAC scoped to consumer identity | Consumer compromise can alter its own checkpoints |
-| Repudiation | Operator denies security-sensitive control-plane action | Entra authentication plus Azure Activity Log/Azure Monitor | Log retention and review procedures remain operational responsibilities |
-| Information disclosure | Connection strings or SAS keys leak from configuration | Managed identity removes stored application credentials in the production-reference path | Development mode still uses connection strings for low-cost demonstrations |
-| Information disclosure | Public PaaS endpoints expose attack surface | Private Link, private DNS, and disabling public network access after migration | Misconfigured DNS or network policies can break or weaken isolation |
-| Information disclosure | Captured telemetry accessed by unauthorized workload | Private Blob container, data-plane RBAC, Private Link | Storage administrators remain privileged |
-| Denial of service | Unauthorized or excessive Event Hubs traffic | Entra authorization, quotas, monitoring, partition/capacity planning | Authorized producer overload remains possible |
-| Denial of service | Private DNS or endpoint failure blocks workloads | Explicit DNS topology, monitoring, infrastructure-as-code recovery | Private networking introduces additional dependencies |
-| Elevation of privilege | Shared broad credentials grant more access than required | Resource-scoped RBAC and separate managed identities | Azure administrators retain control-plane privilege |
-| Elevation of privilege | ACR admin credential permits broad registry access | Disable admin credentials after migration; use managed identity plus AcrPull | Basic-tier dev mode retains admin credentials |
+## Trust Boundaries
 
-## Development-mode risks accepted
+The main boundaries are:
 
-The existing low-cost development deployment intentionally retains several simplifications:
+1. Factory or simulator producer → Azure Event Hubs.
+2. Event Hubs → telemetry consumer.
+3. Consumer → Blob checkpoint storage.
+4. Consumer → Cosmos DB.
+5. Consumer → Service Bus.
+6. API → Cosmos DB.
+7. Container Apps → Azure Container Registry.
+8. Application workloads → private endpoints and private DNS.
+9. Operators and deployment identities → Azure management plane.
 
-- Event Hubs local authentication and public network access are enabled;
-- Service Bus local authentication and public network access are enabled;
-- checkpoint and capture Storage accounts permit public network access;
-- Cosmos DB permits public network access and the P8 API uses a connection string;
-- ACR Basic has administrative credentials enabled;
-- Container Apps ingress is public.
+Each boundary requires appropriate authentication, authorization, and network controls.
 
-These are explicitly development conveniences and are not represented as the production target.
+## STRIDE Threat Analysis
 
-## Production-reference controls
+| Category               | Threat                                        | Planned or implemented mitigation                                        | Residual risk                                                 |
+| ---------------------- | --------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Spoofing               | Unauthorized telemetry producer               | Entra workload identity, scoped Event Hubs Data Sender role, TLS         | Compromised producer identity may send events until revoked   |
+| Spoofing               | API or consumer impersonation                 | Separate managed identities                                              | Workload identity compromise remains possible                 |
+| Tampering              | Unauthorized machine-state updates            | Cosmos DB data-plane RBAC; consumer write access, API read access        | Authorized application defects can corrupt state              |
+| Tampering              | Maintenance-command injection                 | Scoped Service Bus sender permissions and deterministic command identity | Compromised authorized senders can still publish commands     |
+| Tampering              | Checkpoint manipulation                       | Blob Storage data-plane RBAC                                             | A compromised consumer may alter its checkpoints              |
+| Repudiation            | Operator denies administrative action         | Entra authentication, Azure Activity Log, Azure Monitor                  | Retention and log review require operational processes        |
+| Information disclosure | Connection-string or SAS-key leakage          | Managed identity in the production-reference design                      | Development configuration still uses shared credentials       |
+| Information disclosure | Public Azure service exposure                 | Private Link, private DNS, public-access restrictions                    | Misconfiguration can weaken isolation or disrupt connectivity |
+| Information disclosure | Unauthorized access to captured telemetry     | Private Blob container, scoped RBAC, Private Link                        | Storage administrators retain elevated access                 |
+| Denial of service      | Excessive Event Hubs ingestion                | Authorization, quotas, monitoring, capacity planning                     | Authorized producers can still overload the pipeline          |
+| Denial of service      | Private DNS or endpoint outage                | Defined DNS topology, monitoring, Terraform recovery                     | Private networking introduces additional dependencies         |
+| Elevation of privilege | Shared credentials grant excessive access     | Resource-scoped RBAC and separate identities                             | Privileged administrators retain broad control-plane access   |
+| Elevation of privilege | ACR administrator credentials are compromised | Managed identity with `AcrPull` in the production-reference design       | Development registry retains administrator credentials        |
 
-The P11 reference design adds:
+These mitigations reduce risk but do not eliminate compromise, misconfiguration, or application-level failures.
 
-- separate managed identities for API and telemetry-consumer workloads;
-- least-privilege Azure RBAC for Event Hubs, Service Bus, Blob Storage, and ACR;
-- Cosmos DB data-plane RBAC;
-- a dedicated virtual network;
-- separate Container Apps and private-endpoint subnets;
-- Private Link endpoints for Event Hubs, Service Bus, Cosmos DB, checkpoint storage, and telemetry capture storage;
-- private DNS zones and VNet links for Azure PaaS name resolution.
+## Development Security Profile
 
-After all workloads have migrated successfully to Entra-based authentication and private networking, the production implementation should disable local authentication and public PaaS data-plane access where supported.
+The development environment prioritizes temporary deployments and low operating cost.
 
-## ACR network-isolation tradeoff
+Its accepted security limitations include:
 
-The project uses ACR Basic to preserve low development cost. The production-reference identity path replaces registry administrative credentials with managed identity and AcrPull. Full ACR Private Link isolation requires upgrading the registry tier and is therefore documented as a stricter production control rather than enabled in the low-cost development deployment.
+- Event Hubs and Service Bus use local authentication and public endpoints.
+- Checkpoint and capture storage permit public network access.
+- Cosmos DB permits public access, with connection-string authentication used by the API.
+- Azure Container Registry Basic has administrator credentials enabled.
+- Azure Container Apps exposes public HTTPS ingress.
 
-## Out of scope
+These settings are development conveniences, not recommended production defaults.
 
-- corporate Entra Conditional Access policy design;
-- end-user authorization and tenant federation;
-- enterprise firewall products or SIEM operations;
-- certificate lifecycle for physical factory devices;
-- full CI/CD supply-chain signing and provenance;
-- production incident-response organization and staffing.
+Development credentials should remain scoped, protected, and excluded from source control.
 
-## P11 conclusion
+## Production-Reference Controls
 
-The security model separates low-cost development shortcuts from the intended production trust model. Production workloads authenticate with Entra identities, receive only required data-plane roles, and communicate with core Azure data services through documented private access paths.
+The production-reference architecture defines:
+
+### Identity and Authorization
+
+- Separate managed identities for the API and telemetry consumer.
+- Event Hubs Data Receiver permissions for the consumer.
+- Service Bus Data Sender permissions for maintenance-command publication.
+- Blob Storage contributor permissions for checkpoint persistence.
+- Cosmos DB data-plane Reader access for the API.
+- Cosmos DB data-plane Contributor access for the consumer.
+- Managed identity and `AcrPull` for application image retrieval.
+
+### Network Isolation
+
+- A dedicated virtual network.
+- Separate Container Apps and private-endpoint subnets.
+- Private endpoints for Event Hubs, Service Bus, Cosmos DB, checkpoint storage, and capture storage.
+- Private DNS zones and VNet links for Azure service resolution.
+
+After application authentication and private connectivity are verified, production environments should disable local authentication and public data-plane access where supported.
+
+**Private endpoints alone are insufficient.** Network restrictions, DNS configuration, and identity controls must work together.
+
+## Container Registry Trade-off
+
+Azure Container Registry Basic is used to minimize development costs.
+
+The production-reference design replaces administrator credentials with managed identity and `AcrPull`.
+
+Full registry network isolation through Private Link requires a higher registry tier and additional infrastructure.
+
+Private registry connectivity is therefore a separate production hardening option, not part of the default development deployment.
+
+## Residual Risks and Validation Requirements
+
+Before production adoption, the architecture requires validation of:
+
+- Managed identity authentication and RBAC enforcement.
+- Private endpoint connectivity and DNS resolution.
+- Public network access restrictions.
+- Credential removal and secret-handling procedures.
+- Audit-log coverage and retention.
+- Recovery behavior following identity or network failures.
+- Azure service integrations, including Event Hubs Capture, under the selected network restrictions.
+
+Terraform configuration tests verify infrastructure definitions but cannot establish that all runtime security controls operate correctly together.
+
+## Out of Scope
+
+This model does not cover:
+
+- Corporate Entra Conditional Access policies.
+- End-user authorization and tenant federation.
+- Enterprise firewall or SIEM operations.
+- Physical factory-device certificate lifecycle.
+- Complete CI/CD signing and software provenance.
+- Production incident-response staffing and procedures.
+
+## Conclusion
+
+IndustriePulse separates low-cost development settings from its production security objectives.
+
+The production-reference architecture defines workload-specific identities, least-privilege access, and private Azure data-plane connectivity.
+
+These controls provide a deployment blueprint. End-to-end security validation remains necessary before production use.
+
+## References
+
+- [Security access paths](access-paths.md)
+- [ADR-014: Identity and private connectivity](../adr/ADR-014-security-and-private-connectivity.md)
+- [Architecture overview](../architecture.md)
