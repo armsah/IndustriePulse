@@ -1,127 +1,146 @@
 # Architecture Decision Records
 
-This directory contains Architecture Decision Records (ADRs) for IndustriePulse.
+This directory contains the Architecture Decision Records (ADRs) for IndustriePulse.
 
-ADRs document architectural decisions that materially affect system behavior, scalability, reliability, security, cost, or maintainability.
+ADRs document significant architectural choices, their rationale, alternatives, and consequences. They provide a record of how the platform's reliability, scalability, security, and operational requirements influenced its design.
 
-The goal is to preserve not only **what** was selected, but also **why** it was selected and what trade-offs were accepted.
+## 1. Decision Index
 
-## ADR Status Values
+| ADR                                                     | Decision                                                 |
+| ------------------------------------------------------- | -------------------------------------------------------- |
+| [ADR-001](ADR-001-messaging-roles.md)                   | Messaging roles: Event Hubs, Service Bus, and Event Grid |
+| [ADR-002](ADR-002-event-hubs-partition-key.md)          | Event Hubs partition-key strategy                        |
+| [ADR-003](ADR-003-event-hubs-capacity.md)               | Event Hubs capacity and partition count                  |
+| [ADR-004](ADR-004-telemetry-consumer-hosting.md)        | Telemetry consumer hosting                               |
+| [ADR-005](ADR-005-event-hubs-checkpointing.md)          | Event Hubs checkpointing                                 |
+| [ADR-006](ADR-006-machine-state-store.md)               | Machine current-state storage                            |
+| [ADR-007](ADR-007-maintenance-command-idempotency.md)   | Maintenance-command idempotency                          |
+| [ADR-009](ADR-009-maintenance-command-retry-dlq.md)     | Maintenance-command retries and dead-letter recovery     |
+| [ADR-010](ADR-010-replay-isolation.md)                  | Historical replay isolation                              |
+| [ADR-011](ADR-011-container-apps-api-ui.md)             | Container Apps API/UI deployment                         |
+| [ADR-012](ADR-012-observability-and-processing-lag.md)  | Observability and processing lag                         |
+| [ADR-013](ADR-013-throughput-and-backpressure.md)       | Throughput and backpressure                              |
+| [ADR-014](ADR-014-security-and-private-connectivity.md) | Security and private connectivity                        |
 
-Each ADR uses one of the following statuses:
+ADR-008 has not been created. Existing ADR numbers are retained to preserve historical references.
 
-* **Proposed** Ã¢â‚¬â€ under evaluation and not yet accepted.
-* **Accepted** Ã¢â‚¬â€ current architectural decision.
-* **Superseded** Ã¢â‚¬â€ replaced by a newer ADR.
-* **Deprecated** Ã¢â‚¬â€ retained for historical context but should no longer guide implementation.
+---
 
-## ADR Format
+## 2. Key Architecture Decisions
 
-Each ADR should contain:
+### Messaging
+
+Azure Event Hubs handles high-volume machine telemetry, while Azure Service Bus handles maintenance commands requiring queue semantics, retries, duplicate detection, and dead-letter recovery.
+
+Event Grid is not part of the core processing path.
+
+### Partitioning and capacity
+
+Telemetry uses `machineId` as its Event Hubs partition key to preserve machine-scoped partition affinity.
+
+The baseline topology uses eight partitions, one-day retention, and development capacity sized separately from production targets.
+
+### Stream processing
+
+A .NET Worker Service uses `EventProcessorClient` with Blob-backed partition ownership and checkpoints.
+
+Processing precedes checkpoint advancement, and partition failures prevent subsequent checkpoint progress from passing failed work during the process lifetime.
+
+### Machine state
+
+Azure Cosmos DB stores the latest accepted state for each machine.
+
+Documents use `machineId` as their identity and partition key. Sequence-aware updates prevent stale telemetry from replacing newer state.
+
+### Maintenance reliability
+
+Deterministic command identifiers and Service Bus duplicate detection reduce duplicate maintenance work.
+
+Dead-letter inspection and controlled re-drive support operational recovery.
+
+Cosmos DB state updates and Service Bus publication remain non-atomic. A transactional outbox is a future improvement.
+
+### Replay and observability
+
+Historical telemetry is replayed through an isolated pipeline.
+
+OpenTelemetry and Azure Monitor expose processing outcomes, event age, checkpoint activity, consumer lag, and backpressure behavior.
+
+### Deployment and security
+
+Azure Container Apps hosts the API/UI, with infrastructure defined in Terraform.
+
+The development environment prioritizes temporary, low-cost deployments. The production-reference architecture defines managed identities, least-privilege RBAC, private endpoints, and private DNS.
+
+The complete private production topology has not been validated end-to-end.
+
+---
+
+## 3. ADR Format
+
+ADRs should use the following structure:
 
 ```markdown
-# ADR-NNN: Decision title
+# ADR-NNN: Decision Title
 
 ## Status
 
-Proposed | Accepted | Superseded | Deprecated
+Accepted
 
 ## Context
 
-What problem or architectural question requires a decision?
-
-## Decision Drivers
-
-What requirements, constraints, measurements, or risks influence the decision?
-
-## Options Considered
-
-What realistic alternatives were evaluated?
+The architectural problem and relevant constraints.
 
 ## Decision
 
-What was selected?
+The selected approach.
+
+## Alternatives Considered
+
+Other viable approaches and their trade-offs.
 
 ## Rationale
 
-Why was this option selected?
+Why the decision fits the requirements.
 
 ## Consequences
 
-### Positive
-
-What does the decision enable or simplify?
-
-### Negative
-
-What costs, limitations, or risks does it introduce?
+Benefits, limitations, and operational implications.
 
 ## Validation
 
-How will the decision be validated through implementation, testing, benchmarking, or operational evidence?
+Implementation, test, benchmark, or infrastructure evidence.
 
 ## References
 
-Relevant documentation, benchmark results, or related ADRs.
+Related ADRs and technical documentation.
 ```
 
-## ADR Principles
+An ADR may use a shorter format when additional sections would not improve clarity.
 
-IndustriePulse ADRs should follow these principles:
+---
 
-1. Decisions should be based on explicit requirements or measured evidence where practical.
-2. Azure services should be selected according to their messaging, storage, processing, and operational semantics rather than product familiarity.
-3. Cost is a first-class architectural constraint for the development environment.
-4. Calculated production sizing must be clearly distinguished from executed benchmarks.
-5. Decisions may be revised when later benchmark results contradict initial assumptions.
-6. Significant distributed-system behavior should be visible in ADRs rather than buried only in source code.
+## 4. Decision Management
 
-## Planned ADRs
+ADR statuses are:
 
-The following ADRs are expected as the project evolves.
+- **Proposed:** Under evaluation.
+- **Accepted:** Current architectural decision.
+- **Superseded:** Replaced by a newer decision.
+- **Deprecated:** Retained for historical context but no longer recommended.
 
-| ADR     | Decision                                                 | Expected phase | Status   |
-| ------- | -------------------------------------------------------- | -------------- | -------- |
-| ADR-001 | Messaging roles: Event Hubs vs Service Bus vs Event Grid | P2/P5          | Accepted |
-| ADR-002 | Event Hubs partition-key strategy                        | P2             | Accepted  |
-| ADR-003 | Event Hubs partition count and capacity strategy         | P2             | Accepted  |
-| ADR-004 | Consumer hosting model                                   | P3             | Planned  |
-| ADR-005 | Checkpointing strategy                                   | P3             | Planned  |
-| ADR-006 | Machine current-state store: PostgreSQL vs Cosmos DB     | P4             | Planned  |
-| ADR-007 | Idempotency and duplicate-processing strategy            | P4/P5          | Accepted |
-| ADR-008 | Hot telemetry store                                      | P4/P7          | Planned  |
-| ADR-009 | Maintenance command retry and DLQ policy                 | P5/P6          | Planned  |
-| ADR-010 | Replay isolation strategy                                | P7             | Planned  |
-| ADR-011 | Container Apps deployment topology                       | P8             | Planned  |
-| ADR-012 | Observability and processing-lag measurement             | P9             | Planned  |
-| ADR-013 | Network and private-access architecture                  | P11            | Planned  |
+Decisions should reflect explicit requirements, measured evidence where available, and documented trade-offs.
 
-This list is intentionally provisional. ADR numbers should be assigned when a decision is actually started rather than creating empty ADR files in advance.
+Development cost is a significant constraint. Calculated production capacity must remain distinguishable from measured demonstration results.
 
-## Current State
+Accepted decisions may be superseded when implementation experience or benchmark evidence justifies a change.
 
-ADR-001 has been accepted and establishes the messaging responsibilities for IndustriePulse:
+---
 
-* **Azure Event Hubs** is the authoritative transport for high-volume machine telemetry.
-* **Azure Service Bus** is reserved for reliable maintenance commands and workflow messages requiring queue, retry, DLQ, and re-drive semantics.
-* **Azure Event Grid** remains optional and outside the core telemetry and maintenance-command paths.
+## 5. Related Documentation
 
-ADR-002 has been accepted and selects **`machineId` as the Event Hubs partition key**. This preserves machine-scoped ordering and provides substantially higher partition-key cardinality than `siteId`. The decision is supported by deterministic distribution analysis over the 5,000-machine reference inventory.
-
-P0 establishes workload assumptions and non-functional requirements in [`../nfr.md`](../nfr.md).
-
-ADR-003 has been accepted and selects **8 telemetry partitions**, **1-day Event Hubs retention**, and **1 Standard throughput unit for normal development**. Higher capacities are deliberately temporary: 2 TUs for the 1,000-events-per-second Azure reference validation, 3 TUs for a 2,000-events-per-second application benchmark, and 5 TUs as the current 4,000-events-per-second reference-production planning value.
-
-With the three P2 messaging ADRs accepted, P2 can proceed to the corresponding Terraform infrastructure.
-
-ADR-004 has been accepted and selects a **.NET Worker Service** for the telemetry consumer. The worker uses Azure Event Hubs `EventProcessorClient` for partition ownership, processing, and checkpoint coordination.
-
-ADR-005 has been accepted and defines **processing-before-checkpoint semantics**. Successful processing is checkpointed, while a processing failure blocks further checkpoint advancement for that partition during the process lifetime so later events cannot move the durable checkpoint past failed work.
-
-ADR-006 has been accepted and selects **Azure Cosmos DB for NoSQL** for the current machine-state projection. Each machine is represented by one document using `machineId` as both the document identity and `/machineId` partition key. State advances only when an event has a newer `sequence`, preventing duplicate, late, or out-of-order telemetry from regressing current state.
-
-P4 implements this decision through a repository abstraction, Cosmos-backed projection from the telemetry consumer, and an ASP.NET Core current-state API.
-
-ADR-007 has been accepted for P5. Maintenance commands use deterministic identities derived from `eventId` and `ruleId`, rules run only when machine state advances, and the Service Bus queue uses duplicate detection. The decision explicitly retains at-least-once semantics and documents the non-atomic Cosmos DB-to-Service Bus consistency gap for future outbox hardening.
-ADR-009 has been accepted for P6. Maintenance-command failures can be inspected in the native Service Bus dead-letter subqueue and selectively re-driven after operator review. Re-drive preserves the original business identity while using a deterministic replacement broker `MessageId` so the intentional recovery is not suppressed by the queue duplicate-detection window. The operation sends the replacement before completing the DLQ message and does not claim atomic or exactly-once delivery.
-- [ADR-010: Replay isolation](ADR-010-replay-isolation.md)
+- [Architecture overview](../architecture.md)
+- [Non-functional requirements](../nfr.md)
+- [Demo walkthrough](../demo/demo-script.md)
+- [Validation evidence](../demo/evidence-index.md)
+- [Threat model](../security/threat-model.md)
