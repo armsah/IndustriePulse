@@ -23,17 +23,17 @@ run "observability_resources" {
 
   assert {
     condition     = azurerm_log_analytics_workspace.observability.sku == "PerGB2018"
-    error_message = "P9 Log Analytics must use the PerGB2018 SKU."
+    error_message = "Log Analytics must use the PerGB2018 SKU."
   }
 
   assert {
     condition     = azurerm_log_analytics_workspace.observability.retention_in_days == 30
-    error_message = "P9 Log Analytics retention must be 30 days."
+    error_message = "Log Analytics retention must be 30 days."
   }
 
   assert {
     condition     = azurerm_log_analytics_workspace.observability.daily_quota_gb == 0.5
-    error_message = "P9 Log Analytics must retain the dev ingestion quota."
+    error_message = "Log Analytics must retain the dev ingestion quota."
   }
 
   assert {
