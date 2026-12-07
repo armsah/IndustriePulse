@@ -33,17 +33,10 @@ class SimulatorRunner:
         target_events_per_second: float | None = None,
     ) -> None:
         if interval_seconds <= 0:
-            raise ValueError(
-                "interval_seconds must be greater than zero"
-            )
+            raise ValueError("interval_seconds must be greater than zero")
 
-        if (
-            target_events_per_second is not None
-            and target_events_per_second <= 0
-        ):
-            raise ValueError(
-                "target_events_per_second must be greater than zero"
-            )
+        if target_events_per_second is not None and target_events_per_second <= 0:
+            raise ValueError("target_events_per_second must be greater than zero")
 
         self._machines = machines
         self._generator = generator
@@ -57,9 +50,7 @@ class SimulatorRunner:
         start_time_utc: datetime,
     ) -> RunStats:
         if cycles <= 0:
-            raise ValueError(
-                "cycles must be greater than zero"
-            )
+            raise ValueError("cycles must be greater than zero")
 
         started_at = perf_counter()
 
@@ -73,24 +64,14 @@ class SimulatorRunner:
         try:
             for cycle_index in range(cycles):
                 sequence = cycle_index + 1
-
-                timestamp_utc = (
-                    start_time_utc
-                    + timedelta(
-                        seconds=(
-                            cycle_index
-                            * self._interval_seconds
-                        )
-                    )
+                timestamp_utc = start_time_utc + timedelta(
+                    seconds=cycle_index * self._interval_seconds
                 )
 
                 for machine in self._machines:
                     logical_events += 1
 
-                    if self._generator.should_be_missing(
-                        machine,
-                        sequence,
-                    ):
+                    if self._generator.should_be_missing(machine, sequence):
                         missing_events += 1
                         continue
 
@@ -100,31 +81,18 @@ class SimulatorRunner:
                         timestamp_utc=timestamp_utc,
                     )
 
-                    if self._generator.should_be_late(
-                        machine.machine_id,
-                        sequence,
-                    ):
-                        event = (
-                            self._generator
-                            .apply_late_timestamp(event)
-                        )
+                    if self._generator.should_be_late(machine.machine_id, sequence):
+                        event = self._generator.apply_late_timestamp(event)
                         late_events += 1
 
                     if self._generator.should_be_malformed(
-                        machine.machine_id,
-                        sequence,
+                        machine.machine_id, sequence
                     ):
-                        malformed_payload = (
-                            self._generator
-                            .malformed_payload(event)
-                        )
-
                         payload = json.dumps(
-                            malformed_payload,
+                            self._generator.malformed_payload(event),
                             separators=(",", ":"),
                             sort_keys=True,
                         )
-
                         malformed_records += 1
                     else:
                         payload = event_to_json(event)
@@ -134,32 +102,20 @@ class SimulatorRunner:
                         partition_key=machine.machine_id,
                     )
                     emitted_records += 1
-                    self._pace(
-                        started_at,
-                        emitted_records,
-                    )
+                    self._pace(started_at, emitted_records)
 
-                    if self._generator.should_duplicate(
-                        machine.machine_id,
-                        sequence,
-                    ):
+                    if self._generator.should_duplicate(machine.machine_id, sequence):
                         self._sink.write(
                             payload,
                             partition_key=machine.machine_id,
                         )
                         emitted_records += 1
                         duplicate_records += 1
-                        self._pace(
-                            started_at,
-                            emitted_records,
-                        )
+                        self._pace(started_at, emitted_records)
 
             elapsed_seconds = perf_counter() - started_at
-
             emitted_events_per_second = (
-                emitted_records / elapsed_seconds
-                if elapsed_seconds > 0
-                else 0.0
+                emitted_records / elapsed_seconds if elapsed_seconds > 0 else 0.0
             )
 
             return RunStats(
@@ -170,9 +126,7 @@ class SimulatorRunner:
                 late_events=late_events,
                 malformed_records=malformed_records,
                 elapsed_seconds=elapsed_seconds,
-                emitted_events_per_second=(
-                    emitted_events_per_second
-                ),
+                emitted_events_per_second=emitted_events_per_second,
             )
         finally:
             self._sink.close()
@@ -186,16 +140,10 @@ class SimulatorRunner:
             return
 
         target_elapsed_seconds = (
-            emitted_records
-            / self._target_events_per_second
+            emitted_records / self._target_events_per_second
         )
-
         actual_elapsed_seconds = perf_counter() - started_at
-
-        remaining_seconds = (
-            target_elapsed_seconds
-            - actual_elapsed_seconds
-        )
+        remaining_seconds = target_elapsed_seconds - actual_elapsed_seconds
 
         if remaining_seconds > 0:
             sleep(remaining_seconds)
