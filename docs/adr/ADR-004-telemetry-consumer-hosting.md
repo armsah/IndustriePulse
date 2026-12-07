@@ -1,54 +1,64 @@
-# ADR-004: Host the telemetry consumer as a .NET Worker Service
+# ADR-004: Telemetry Consumer Hosting
 
-## Status
-
-Accepted
+**Status:** Accepted
 
 ## Context
 
-IndustriePulse requires a long-running telemetry consumer that reads partitioned events from Azure Event Hubs, maintains durable processing progress, exposes consumer metrics, and can later run as a containerized workload.
+IndustriePulse requires a long-running consumer that processes partitioned Azure Event Hubs telemetry, maintains durable checkpoints, and exposes operational metrics.
 
-The consumer needs explicit control over Event Hubs partition ownership, processing lifecycle, checkpointing, shutdown behavior, and failure handling.
+The application needs explicit control over partition ownership, event processing, checkpoint advancement, shutdown, and failure recovery.
 
-Azure Functions could provide an Event Hubs trigger abstraction, but the project specifically aims to demonstrate the mechanics of distributed stream processing rather than hide partition ownership and checkpoint behavior behind a trigger runtime.
+Azure Functions provides an Event Hubs trigger, but the project requires direct visibility into distributed stream-processing behavior.
 
 ## Decision
 
-Implement the telemetry consumer as a .NET Worker Service using `EventProcessorClient` from the Azure Event Hubs SDK.
+Use a **.NET Worker Service** with Azure Event Hubs `EventProcessorClient`.
 
 The worker:
 
-- uses the dedicated `telemetry-processor` consumer group;
-- uses Blob Storage for partition ownership and checkpoints;
-- controls the processing and checkpoint boundary explicitly;
-- runs locally during P3;
-- is designed to move to Azure Container Apps in a later deployment phase;
-- records application-level consumer metrics using `System.Diagnostics.Metrics`.
+- Uses the `telemetry-processor` consumer group.
+- Stores partition ownership and checkpoints in Azure Blob Storage.
+- Controls processing and checkpoint advancement explicitly.
+- Records consumer metrics through `System.Diagnostics.Metrics`.
+- Supports local execution and containerized deployment.
+
+## Alternatives Considered
+
+**Azure Functions with an Event Hubs trigger** was considered but not selected.
+
+Functions simplifies hosting and scaling, while the Worker Service provides greater control over processing lifecycle, checkpoint boundaries, and failure handling.
 
 ## Rationale
 
-A Worker Service makes the Event Hubs processing lifecycle explicit and testable.
+`EventProcessorClient` provides partition load balancing, ownership coordination, and checkpoint management.
 
-`EventProcessorClient` provides the partition load balancing, ownership, and checkpoint primitives needed for reliable at-least-once stream processing while leaving the application responsible for deciding when processing is considered successful.
+A Worker Service keeps the processing lifecycle explicit and testable while allowing the application to determine when an event has been processed successfully.
 
-This model also aligns with the planned Container Apps architecture because the same long-running worker can later be packaged and deployed without changing the core processing model.
+The same hosting model can be used locally or deployed as a container without changing the core processing approach.
 
 ## Consequences
 
-### Positive
+### Benefits
 
-- Partition ownership and checkpoint behavior remain visible in application code.
-- Processing and checkpoint ordering can be unit tested.
-- The hosting model maps naturally to a containerized worker.
-- The project can demonstrate failure and recovery semantics directly.
-- Consumer instrumentation is independent of the final telemetry exporter.
+- Explicit partition ownership and checkpoint management.
+- Testable processing and recovery behavior.
+- Independent consumer instrumentation.
+- Compatibility with containerized hosting.
 
-### Negative
+### Trade-offs
 
-- The application owns more lifecycle and failure-handling logic than an Event Hubs-triggered Azure Function.
-- Scaling policy must be designed explicitly in later phases.
-- Operational deployment concerns are deferred until the Container Apps phase.
+- More application-managed lifecycle and error-handling logic.
+- Explicit scaling and deployment configuration.
+- Greater operational responsibility than a managed trigger-based model.
 
 ## Validation
 
-P3 validated the worker against a short-lived Azure Event Hubs deployment. The worker acquired partition ownership, processed simulator telemetry, wrote Blob-backed checkpoints, shut down cleanly, restarted, reacquired ownership, and continued advancing durable checkpoints.
+The worker was validated against a temporary Azure Event Hubs deployment.
+
+The validation demonstrated partition acquisition, simulator-event processing, Blob-backed checkpoint persistence, clean shutdown, restart, partition reacquisition, and continued checkpoint advancement.
+
+## References
+
+- [ADR-001: Messaging roles](ADR-001-messaging-roles.md)
+- [ADR-005: Event Hubs checkpointing](ADR-005-event-hubs-checkpointing.md)
+- [Consumer checkpointing evidence](../evidence/p3-consumer-checkpointing.md)
