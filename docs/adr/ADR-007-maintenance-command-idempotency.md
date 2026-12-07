@@ -1,74 +1,118 @@
-# ADR-007: Maintenance command idempotency and duplicate-processing strategy
+# ADR-007: Maintenance-Command Idempotency
 
-- **Status:** Accepted
-- **Phase:** P5
-- **Date:** 2026-08-30
+**Status:** Accepted  
+**Date:** 2026-08-30
 
 ## Context
 
-IndustriePulse processes telemetry from Azure Event Hubs using an at-least-once consumer. Event Hubs delivery, worker restarts, checkpoint failures, and retries can cause the same logical telemetry event to be processed more than once.
+IndustriePulse processes Azure Event Hubs telemetry with at-least-once semantics.
 
-P5 introduces maintenance rules that translate qualifying telemetry into Azure Service Bus commands. Duplicate telemetry processing must therefore not create uncontrolled duplicate maintenance actions.
+Consumer restarts, checkpoint failures, and retries can cause the same telemetry event to be processed multiple times.
 
-The current machine-state projection already rejects stale or duplicate telemetry when the incoming `sequence` is not newer than the stored state.
+Maintenance rules must avoid generating duplicate commands when telemetry is replayed or redelivered.
 
 ## Decision
 
-Maintenance rules are evaluated only when the current machine-state projection successfully advances.
+Evaluate maintenance rules only when the machine-state projection advances successfully.
 
-Two deterministic threshold rules are implemented:
+The implemented rules are:
 
-- `OVERHEAT`: `temperatureC >= 85.0`
-- `HIGH_VIBRATION`: `vibrationMmS >= 7.0`
+| Rule             | Condition              |
+| ---------------- | ---------------------- |
+| `OVERHEAT`       | `temperatureC >= 85.0` |
+| `HIGH_VIBRATION` | `vibrationMmS >= 7.0`  |
 
-Each emitted maintenance command has a deterministic identity derived from the triggering telemetry event and rule:
+Each maintenance command receives a deterministic identifier:
 
-`commandId = SHA256(eventId + ":" + ruleId)`
+```text
+commandId = SHA256(eventId + ":" + ruleId)
+```
 
-The Service Bus message `MessageId` is set to the same `commandId`.
+The Service Bus message `MessageId` uses the same identifier.
 
-The P5 Service Bus queue enables duplicate detection with a 10-minute history window. This provides an additional broker-side duplicate suppression mechanism for repeated sends using the same `MessageId`.
+The queue enables duplicate detection with a ten-minute history window, providing additional protection against repeated sends.
 
-The maintenance command schema is versioned as `1.0` and is stored in:
+Maintenance commands use the versioned `1.0` contract defined in [`contracts/maintenance-command.v1.json`](../../contracts/maintenance-command.v1.json).
 
-`contracts/maintenance-command.v1.json`
+The telemetry consumer uses send-only Service Bus permissions. Validation uses separate listen-only permissions.
 
-The telemetry consumer uses a send-only Service Bus authorization rule. Validation uses a separate listen-only authorization rule.
+## Processing Sequence
 
-## Processing boundary
+For an accepted telemetry event:
 
-For a telemetry event that advances machine state, processing is:
-
-1. Validate telemetry.
-2. Advance the machine current-state projection.
+1. Validate the telemetry.
+2. Advance the current machine-state projection.
 3. Evaluate maintenance rules.
-4. Publish any resulting maintenance commands.
+4. Publish matching maintenance commands.
 5. Advance the Event Hubs checkpoint.
 
-A stale or duplicate telemetry event is considered successfully processed and may be checkpointed, but it does not produce another maintenance command.
+Duplicate or stale telemetry may be checkpointed but does not generate additional commands.
 
 If command publication fails, the Event Hubs checkpoint is not advanced.
 
+## Alternatives Considered
+
+**Generate a new command ID for every processing attempt:** Rejected because retries could create duplicate logical commands.
+
+**Rely exclusively on Service Bus duplicate detection:** Rejected because broker-side duplicate suppression is limited by its configured detection window.
+
+**Use a transactional outbox:** Identified as a stronger consistency model but not implemented in the current architecture.
+
+## Rationale
+
+Sequence-aware state updates prevent duplicate telemetry from repeatedly advancing the machine projection.
+
+Deterministic command identifiers preserve logical command identity across retries.
+
+Service Bus duplicate detection adds broker-side protection against repeated publication within its configured window.
+
+The design reduces duplicate commands but does not provide exactly-once processing.
+
+## Consistency Limitation
+
+**Cosmos DB state advancement and Service Bus command publication are not atomic.**
+
+Machine state is persisted before command publication.
+
+If the state update succeeds but Service Bus publication fails, the Event Hubs checkpoint remains unchanged. When the event is redelivered, the state repository may classify it as stale because its sequence was already stored.
+
+Consequently, the maintenance command may never be regenerated.
+
+This is a potential lost-command scenario despite the processing-before-checkpoint policy.
+
+A transactional outbox or equivalent durable command-intent mechanism is required to close this consistency gap.
+
 ## Consequences
 
-The design prevents stale or duplicate telemetry from repeatedly triggering maintenance rules during normal processing and gives commands stable identities across retries.
+### Benefits
 
-Service Bus duplicate detection further suppresses duplicate sends that use the same `MessageId` within the configured history window.
+- Deterministic maintenance-command identities.
+- Reduced duplicate command generation.
+- Broker-side duplicate suppression.
+- Clear separation between telemetry processing and command delivery.
 
-The solution remains explicitly at-least-once. It does not claim exactly-once delivery.
+### Trade-offs
 
-## Known consistency limitation
+- Exactly-once delivery is not guaranteed.
+- Service Bus duplicate detection applies only within its configured history window.
+- State persistence and command publication have a consistency gap.
+- Stronger delivery guarantees require durable command-intent persistence.
 
-The Cosmos DB machine-state update and Service Bus send are not part of one atomic transaction.
+## Validation
 
-Machine state currently advances before command publication. If the state write succeeds but Service Bus publication fails, Event Hubs does not checkpoint the event. On redelivery, however, the state repository can classify that event as stale because its sequence was already persisted, which can suppress regeneration of the maintenance command.
+Tests should verify that:
 
-Therefore P5 does not provide transactional atomicity between the state projection and maintenance-command publication.
+- New telemetry can generate matching maintenance commands.
+- Duplicate or stale telemetry does not generate additional commands.
+- Repeated processing produces the same command identifier.
+- Publication failures prevent checkpoint advancement.
+- Broker duplicate detection suppresses repeated sends within its configured window.
 
-A transactional-outbox or equivalent durable command-intent pattern is a future hardening option.
+Successful unit tests do not establish atomicity between Cosmos DB and Service Bus.
 
-## P6 boundary
+## References
 
-P5 configures Service Bus delivery and dead-letter-related queue settings, but does not claim a complete poison-message, DLQ inspection, or re-drive workflow.
-
-Those behaviors belong to P6 and ADR-009.
+- [ADR-005: Event Hubs checkpointing](ADR-005-event-hubs-checkpointing.md)
+- [ADR-009: Maintenance-command retries and DLQ](ADR-009-maintenance-command-retry-dlq.md)
+- [Maintenance-command contract](../../contracts/maintenance-command.v1.json)
+- [Maintenance workflow evidence](../evidence/p5-rule-command-flow.md)
