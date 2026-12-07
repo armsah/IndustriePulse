@@ -1,125 +1,151 @@
 # IndustriePulse Architecture
 
-IndustriePulse is an event-driven industrial telemetry platform designed around Azure messaging, durable stream processing, current-state projection, maintenance workflows, replay, observability, and production-reference security.
+IndustriePulse is an event-driven industrial telemetry platform built around Azure Event Hubs, .NET, Cosmos DB, Service Bus, and Blob Storage.
 
-## System context
+The system models five manufacturing sites with 5,000 machines generating approximately 1,000 telemetry events per second. This is a workload design target, not demonstrated Azure end-to-end throughput.
 
-The modeled manufacturing estate contains five sites and 5,000 machines. At one event per machine every five seconds, the nominal workload is approximately 1,000 telemetry events per second.
+---
+
+## 1. System Architecture
 
 ```mermaid
 flowchart LR
-    SIM["Python Telemetry Simulator<br/>CNC / Compressor / Robot"]
-    EH["Azure Event Hubs<br/>Telemetry<br/>8 partitions"]
-    CON[".NET Telemetry Consumer<br/>EventProcessorClient"]
-    CP["Blob Storage<br/>Checkpoints"]
-    COSMOS["Cosmos DB<br/>Current Machine State"]
+    SIM["Python Simulator"]
+    EH["Event Hubs<br/>8 partitions"]
+    CON[".NET Telemetry Consumer"]
+    CP["Blob Checkpoints"]
+    DB["Cosmos DB<br/>Machine State"]
     SB["Service Bus<br/>Maintenance Commands"]
-    DLQ["Service Bus DLQ<br/>Re-drive Tooling"]
-    CAP["Blob Storage<br/>Event Hubs Capture"]
-    REPLAY["Python Replay Pipeline"]
-    REH["Isolated Replay<br/>Event Hub / Consumer Group"]
-    API["ASP.NET Core API/UI<br/>Azure Container Apps"]
+    DLQ["Dead-letter Queue"]
+    CAP["Event Hubs Capture<br/>Blob Storage"]
+    REPLAY["Python Replay"]
+    REH["Isolated Replay Event Hub"]
+    API["ASP.NET Core API/UI<br/>Container Apps"]
     ACR["Azure Container Registry"]
     OTEL["OpenTelemetry"]
-    MON["Application Insights<br/>Azure Monitor Workbook"]
+    MON["Application Insights<br/>Azure Monitor"]
 
-    SIM -->|"machineId partition key"| EH
+    SIM -->|machineId| EH
     EH --> CON
-    CON --> CP
-    CON --> COSMOS
-    CON --> SB
-    SB --> DLQ
     EH --> CAP
+
+    CON --> CP
+    CON --> DB
+    CON --> SB
+
+    SB --> DLQ
+
     CAP --> REPLAY
     REPLAY --> REH
-    API --> COSMOS
+
+    DB --> API
     ACR --> API
+
     CON --> OTEL
     API --> OTEL
     OTEL --> MON
 ```
 
-## Processing semantics
+The Python simulator produces telemetry for CNC machines, compressors, and industrial robots.
 
-- Telemetry is partitioned by `machineId`, preserving per-machine ordering within an Event Hubs partition.
-- The .NET consumer uses `EventProcessorClient` with Blob-backed ownership and checkpoints.
-- Processing occurs before checkpoint advancement.
-- Machine state advances only when telemetry sequence numbers are newer than the stored projection.
-- Duplicate and stale telemetry therefore cannot regress current state.
-- Maintenance rules execute only when the current-state projection advances.
-- Maintenance command IDs are deterministic, supporting idempotent handling.
-- Poison Service Bus messages are isolated in the DLQ and can be explicitly inspected and re-driven.
-- Event Hubs Capture provides a durable cold copy that can be replayed into an isolated replay path.
+Event Hubs partitions events by `machineId`. The .NET consumer processes telemetry, updates current machine state, evaluates maintenance rules, and publishes commands when required.
 
-## Data paths
+The API exposes current machine state through an ASP.NET Core service hosted on Azure Container Apps.
 
-### Live telemetry
+---
 
-`Simulator -> Event Hubs -> Consumer -> Cosmos DB -> API`
+## 2. Stream Processing
 
-### Maintenance commands
+The consumer uses Azure `EventProcessorClient` with Blob-backed partition ownership and checkpoints.
 
-`Consumer -> Rule Engine -> Service Bus -> downstream maintenance processing`
+Processing follows these rules:
 
-### Failure recovery
+- Events from the same machine share an Event Hubs partition.
+- Processing completes before the checkpoint advances.
+- Machine state updates only when an incoming sequence number is newer than the stored sequence.
+- Duplicate or stale telemetry cannot overwrite newer machine state.
+- Maintenance rules execute only after successful state advancement.
 
-`Service Bus -> DLQ -> re-drive CLI -> Service Bus`
+The system uses at-least-once processing semantics. Duplicate delivery remains possible, so correctness depends on idempotent state updates and deterministic identifiers.
 
-### Historical replay
+---
 
-`Event Hubs Capture -> Blob Storage -> replay job -> isolated replay Event Hub`
+## 3. Maintenance and Failure Recovery
 
-### Observability
+Maintenance rules detect overheating and excessive vibration.
 
-`Consumer/OpenTelemetry -> Application Insights -> Azure Monitor Workbook`
+Commands are published to Azure Service Bus using deterministic identifiers and duplicate detection.
 
-## Failure model
+Service Bus provides message settlement, retries, and dead-letter isolation. Operational tooling supports inspection and controlled re-drive of dead-lettered messages.
 
-The system deliberately assumes at-least-once delivery rather than exactly-once processing.
+**Consistency limitation:** Cosmos DB state advancement and Service Bus command publication are not part of one atomic transaction. A transactional outbox is a future production-hardening option.
 
-Correctness therefore depends on:
+[Maintenance messaging decision](adr/ADR-001-messaging-roles.md) · [Idempotency decision](adr/ADR-007-maintenance-command-idempotency.md)
 
-- deterministic event and command identifiers;
-- monotonic machine-state sequence handling;
-- processing-before-checkpoint semantics;
-- Service Bus duplicate detection;
-- explicit poison-message isolation;
-- replay isolation from the live consumer path.
+---
 
-A remaining production consideration is that Cosmos DB state advancement and Service Bus command publication are not atomic. ADR-007 documents a transactional outbox as a future hardening option.
+## 4. Historical Replay
 
-## Scaling model
+Event Hubs Capture stores telemetry in Blob Storage.
 
-The baseline architecture models:
+The replay pipeline reads captured data and republishes events to an isolated replay Event Hub.
 
-- 5 manufacturing sites;
-- 5,000 machines;
-- approximately 1,000 events/second nominal ingress;
-- 2,000 events/second short-duration design peak;
-- 8 Event Hubs partitions;
-- independent consumer-group progress;
-- measurable backpressure through processing lag and event age.
+Replay isolation prevents historical processing from interfering with live consumer checkpoints and current-state processing.
 
-The 1,000 events/second figure is a workload sizing target, not a claim that the current single-process synchronous Python publisher achieved that rate against Azure.
+[Replay architecture decision](adr/ADR-010-replay-isolation.md)
 
-## Development economics
+---
 
-Azure resources are intentionally short-lived for portfolio validation. Container Apps can scale to zero, development-tier services are used where appropriate, and infrastructure is destroyed after evidence is captured.
+## 5. Scalability and Observability
 
-The project separates executed low-cost demonstrations from production sizing and security reference designs.
+The baseline workload uses:
 
-## Production-reference security
+| Parameter             |   Design value |
+| --------------------- | -------------: |
+| Manufacturing sites   |              5 |
+| Simulated machines    |          5,000 |
+| Telemetry interval    |      5 seconds |
+| Nominal ingress       | 1,000 events/s |
+| Short-duration peak   | 2,000 events/s |
+| Event Hubs partitions |              8 |
 
-P11 defines a stronger production access model based on:
+Event Hubs partitions define the available partition-level processing parallelism.
 
-- Microsoft Entra workload identity;
-- separate managed identities for API and consumer workloads;
-- least-privilege Azure data-plane RBAC;
-- VNet-integrated workloads;
-- Private Link for core Event Hubs, Service Bus, Cosmos DB, and Blob data paths;
-- private DNS;
-- disabling local authentication and public data-plane access after workload migration.
+OpenTelemetry captures processing outcomes, checkpoint activity, processing duration, event age, and consumer lag.
 
-This is a validated reference architecture. It is not presented as an executed end-to-end private production deployment.
+Azure Monitor and Application Insights provide operational visibility. Controlled slowdown experiments demonstrate backlog growth and subsequent recovery.
 
-See [ADR-014](adr/ADR-014-security-and-private-connectivity.md), the [threat model](security/threat-model.md), and the [access-path matrix](security/access-paths.md) for the production-reference security boundary.
+The current synchronous Python publisher limits achieved Azure throughput and should not be used to infer Event Hubs service capacity.
+
+[Throughput and backpressure decision](adr/ADR-013-throughput-and-backpressure.md) · [Observability decision](adr/ADR-012-observability-and-processing-lag.md)
+
+---
+
+## 6. Deployment and Security
+
+Terraform defines the Azure infrastructure, including messaging, storage, machine-state persistence, monitoring, and container hosting.
+
+The development environment prioritizes short-lived, low-cost deployments. Resources are removed after validation.
+
+The production-reference security design includes:
+
+- Microsoft Entra workload identity.
+- Separate managed identities for API and consumer workloads.
+- Least-privilege Azure RBAC.
+- VNet-integrated workloads.
+- Private Link for Event Hubs, Service Bus, Cosmos DB, and Blob Storage.
+- Private DNS and restricted public data-plane access.
+- Removal of shared credentials after identity migration.
+
+This security topology has been validated as a reference design, not deployed and tested as a complete private production environment.
+
+[Security architecture decision](adr/ADR-014-security-and-private-connectivity.md) · [Threat model](security/threat-model.md) · [Access paths](security/access-paths.md)
+
+---
+
+## 7. Related Documentation
+
+- [Non-functional requirements](nfr.md)
+- [Architecture decision records](adr/README.md)
+- [Demo walkthrough](demo/demo-script.md)
+- [Validation evidence](demo/evidence-index.md)
