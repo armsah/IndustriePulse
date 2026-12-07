@@ -1,5 +1,5 @@
 output "resource_group_name" {
-  description = "Resource group containing the P2 Event Hubs infrastructure."
+  description = "Resource group containing the IndustriePulse infrastructure.."
   value       = azurerm_resource_group.main.name
 }
 
@@ -39,12 +39,12 @@ output "checkpoint_container_name" {
 }
 
 output "telemetry_consumer_authorization_rule_name" {
-  description = "Listen-only Event Hubs authorization rule for the P3 consumer."
+  description = "Listen-only Event Hubs authorization rule for the telemetry consumer."
   value       = module.event_hubs.consumer_authorization_rule_name
 }
 
 output "cosmos_account_name" {
-  description = "Cosmos DB account used for the P4 machine current-state projection."
+  description = "Cosmos DB account used for the machine current-state projection."
   value       = azurerm_cosmosdb_account.machine_state.name
 }
 
@@ -59,7 +59,7 @@ output "cosmos_machine_state_container_name" {
 }
 
 output "servicebus_namespace_name" {
-  description = "Service Bus namespace used for P5 maintenance messaging."
+  description = "Service Bus namespace used for maintenance messaging."
   value       = azurerm_servicebus_namespace.maintenance.name
 }
 
@@ -74,12 +74,12 @@ output "maintenance_sender_authorization_rule_name" {
 }
 
 output "maintenance_receiver_authorization_rule_name" {
-  description = "Listen-only authorization rule used for P5 maintenance command validation."
+  description = "Listen-only authorization rule used for maintenance command validation."
   value       = azurerm_servicebus_queue_authorization_rule.maintenance_receiver.name
 }
 
 output "maintenance_operations_authorization_rule_name" {
-  description = "Send-and-listen authorization rule used by P6 maintenance operations tooling."
+  description = "Send-and-listen authorization rule used by maintenance operations tooling."
   value       = azurerm_servicebus_queue_authorization_rule.maintenance_operations.name
 }
 output "telemetry_capture_storage_account_name" {
@@ -118,55 +118,55 @@ output "container_registry_name" {
 }
 
 output "container_registry_login_server" {
-  description = "Login server for the P8 Azure Container Registry."
+  description = "Login server for the API/UI container registry."
   value       = azurerm_container_registry.api.login_server
 }
 
 output "container_app_environment_name" {
-  description = "Container Apps environment hosting the P8 API/UI."
+  description = "Container Apps environment hosting the API/UI."
   value       = azurerm_container_app_environment.api.name
 }
 
 output "api_container_app_name" {
-  description = "P8 Container App serving the IndustriePulse API and dashboard."
+  description = "Container App serving the IndustriePulse API and dashboard."
   value       = azurerm_container_app.api.name
 }
 
 output "api_container_app_fqdn" {
-  description = "Public HTTPS hostname for the P8 IndustriePulse API/UI."
+  description = "Public HTTPS hostname for the IndustriePulse API/UI."
   value       = azurerm_container_app.api.ingress[0].fqdn
 }
 
 output "log_analytics_workspace_name" {
-  description = "P9 Log Analytics workspace name."
+  description = "Log Analytics workspace name."
   value       = azurerm_log_analytics_workspace.observability.name
 }
 
 output "application_insights_name" {
-  description = "P9 Application Insights component name."
+  description = "Application Insights component name."
   value       = azurerm_application_insights.consumer.name
 }
 
 output "observability_workbook_id" {
-  description = "P9 Azure Monitor Workbook resource ID."
+  description = "Azure Monitor Workbook resource ID."
   value       = azurerm_application_insights_workbook.consumer_observability.id
 }
 output "security_reference_enabled" {
-  description = "Whether the P11 production-reference security topology is enabled."
+  description = "Whether the production-reference security topology is enabled."
   value       = var.security_reference_enabled
 }
 
 output "security_reference_vnet_name" {
-  description = "P11 private-reference VNet name when security reference mode is enabled."
+  description = "Private-reference VNet name when security reference mode is enabled."
   value       = try(azurerm_virtual_network.security_reference[0].name, null)
 }
 
 output "api_managed_identity_name" {
-  description = "P11 API managed identity name when security reference mode is enabled."
+  description = "API managed identity name when security reference mode is enabled."
   value       = try(azurerm_user_assigned_identity.api_runtime[0].name, null)
 }
 
 output "consumer_managed_identity_name" {
-  description = "P11 telemetry-consumer managed identity name when security reference mode is enabled."
+  description = "Telemetry-consumer managed identity name when security reference mode is enabled."
   value       = try(azurerm_user_assigned_identity.consumer_runtime[0].name, null)
 }
