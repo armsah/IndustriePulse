@@ -1,63 +1,76 @@
-# ADR-005: Use Blob-backed Event Hubs checkpoints with a failure barrier
+# ADR-005: Event Hubs Checkpointing and Failure Recovery
 
-## Status
-
-Accepted
+**Status:** Accepted
 
 ## Context
 
-Azure Event Hubs provides an ordered stream within each partition but does not provide exactly-once application processing.
+Azure Event Hubs preserves event ordering within partitions but does not guarantee exactly-once application processing.
 
-IndustriePulse therefore needs an explicit definition of when a consumed event is safe to checkpoint.
+IndustriePulse requires durable processing progress without allowing failed events to be skipped after a consumer restart.
 
-Checkpointing an event before successful application processing can lose work. Continuing to checkpoint later events in the same partition after an earlier event fails can also move the durable checkpoint past the failed event, causing it to be skipped after restart.
-
-The P3 consumer must preserve replayability and at-least-once processing semantics.
+Checkpointing before successful processing, or advancing past a failed event, could result in lost application work.
 
 ## Decision
 
-Use Azure Blob Storage as the checkpoint and partition-ownership store for `EventProcessorClient`.
+Use Azure Blob Storage for `EventProcessorClient` partition ownership and checkpoints.
 
-The processing invariant is:
+The processing sequence is:
 
 1. Receive an Event Hubs event.
 2. Validate and process the event.
-3. Checkpoint only after successful processing.
+3. Advance the checkpoint only after successful processing.
 
-If processing fails for an event, the consumer blocks further checkpoint advancement for that partition for the lifetime of the worker process.
+When processing fails, a partition-specific failure barrier prevents further checkpoint advancement for that partition during the worker's lifetime.
 
-Other partitions remain independently eligible to checkpoint.
+Other partitions can continue processing and checkpointing independently.
 
-After a process restart, the in-memory failure barrier is cleared, but the durable Blob checkpoint remains before the failed event. Event Hubs can therefore replay the uncheckpointed work.
+After restart, the in-memory barrier is cleared. The durable checkpoint remains at its last successful position, allowing uncheckpointed events to be replayed.
 
-The checkpoint store represents stream-processing progress only. It is not the business state store for machine state or rule-engine state.
+Blob checkpoints track stream-processing progress, not machine or maintenance business state.
+
+## Alternatives Considered
+
+**Checkpoint before processing:** Rejected because failures could cause unprocessed events to be skipped.
+
+**Continue checkpointing after a failure:** Rejected because a later successful event could advance the durable checkpoint beyond failed work.
+
+**Stop all partitions after one failure:** Rejected because unrelated partitions should continue operating independently.
 
 ## Rationale
 
-This preserves the core at-least-once guarantee required by the project.
+The failure barrier preserves the intended at-least-once processing semantics.
 
-Without the partition failure barrier, event N could fail while event N+1 succeeds and advances the checkpoint. A later restart could then resume after N+1 and silently skip the failed event.
+If event N fails, checkpointing event N+1 could cause recovery to resume beyond the failed event.
 
-Blocking checkpoint progression on that partition prevents this loss mode while allowing unaffected partitions to continue processing.
+Preventing further checkpoint advancement on the affected partition avoids this failure mode while preserving progress elsewhere.
 
 ## Consequences
 
-### Positive
+### Benefits
 
-- Failed events cannot be silently skipped by later checkpoints in the same process.
-- Durable checkpoints support recovery after worker restart.
-- Partition failures do not globally stop unrelated partitions.
-- Processing semantics are explicit and testable.
+- Durable recovery after consumer restarts.
+- Protection against checkpointing beyond failed events.
+- Independent processing progress across partitions.
+- Explicit and testable recovery behavior.
 
-### Negative
+### Trade-offs
 
-- A permanently malformed or otherwise unprocessable event can repeatedly block safe checkpoint progression for its partition.
-- P6 must introduce dead-letter and re-drive behavior for poison events.
-- P3 checkpoints each successfully processed event, prioritizing correctness over maximum throughput.
-- P10 must evaluate and tune checkpoint cadence or batching under load.
+- Permanently unprocessable events can prevent checkpoint progress.
+- Replayed events may be processed more than once.
+- Per-event checkpointing increases storage operations.
+- Production throughput may require checkpoint batching and additional failure-recovery controls.
+
+Service Bus dead-letter handling applies to maintenance commands and does not, by itself, resolve poison telemetry events in Event Hubs.
 
 ## Validation
 
-Unit tests verify that valid processing checkpoints once, malformed or invalid events do not checkpoint, checkpoint failures propagate, and a blocked partition cannot checkpoint while another partition remains unaffected.
+Unit tests verify successful checkpointing, rejection of checkpoints after processing failures, checkpoint-error propagation, and partition-level failure isolation.
 
-Live P3 validation used Azure Event Hubs and a private Blob checkpoint container. Checkpoint blobs were created for active partitions. After stopping and restarting the worker, partition ownership was reacquired and a second telemetry batch advanced the durable checkpoint timestamps.
+Azure integration validation demonstrated partition ownership acquisition, Blob checkpoint creation, clean shutdown, restart, ownership reacquisition, and continued checkpoint advancement.
+
+## References
+
+- [ADR-004: Telemetry consumer hosting](ADR-004-telemetry-consumer-hosting.md)
+- [ADR-013: Throughput and backpressure](ADR-013-throughput-and-backpressure.md)
+- [Consumer checkpointing evidence](../evidence/p3-consumer-checkpointing.md)
+- [Architecture overview](../architecture.md)
