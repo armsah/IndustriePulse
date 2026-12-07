@@ -87,4 +87,11 @@ Future capacity testing should use batched publishing, asynchronous sends, or mu
 
 Benchmark evidence should include achieved producer throughput, consumer processing rate, processing lag, event age, and recovery observations.
 
-Results must identify configuration settings
+Results must identify configuration settings and distinguish measured outcomes from theoretical capacity.
+
+## References
+
+- [ADR-003: Event Hubs capacity](ADR-003-event-hubs-capacity.md)
+- [ADR-012: Observability and processing lag](ADR-012-observability-and-processing-lag.md)
+- [Throughput and backpressure evidence](../evidence/p10-throughput-backpressure.md)
+- [Non-functional requirements](../nfr.md)
