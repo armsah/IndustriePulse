@@ -5,32 +5,32 @@ run "capture_and_replay_pipeline" {
 
   assert {
     condition     = azurerm_storage_account.telemetry_cold.account_tier == "Standard"
-    error_message = "P7 cold storage must use Standard tier."
+    error_message = "Cold storage must use Standard tier."
   }
 
   assert {
     condition     = azurerm_storage_account.telemetry_cold.account_replication_type == "LRS"
-    error_message = "P7 cold storage must use LRS replication."
+    error_message = "Cold storage must use LRS replication."
   }
 
   assert {
     condition     = azurerm_storage_account.telemetry_cold.access_tier == "Cool"
-    error_message = "P7 cold storage must use the Cool access tier."
+    error_message = "Cold storage must use the Cool access tier."
   }
 
   assert {
     condition     = azurerm_storage_container.telemetry_capture.name == "telemetry-capture"
-    error_message = "P7 capture container name must be telemetry-capture."
+    error_message = "Capture container name must be telemetry-capture."
   }
 
   assert {
     condition     = azurerm_storage_container.telemetry_capture.container_access_type == "private"
-    error_message = "P7 capture container must remain private."
+    error_message = "Capture container must remain private."
   }
 
   assert {
     condition     = module.event_hubs.capture_enabled == true
-    error_message = "Telemetry Event Hubs Capture must be enabled for P7."
+    error_message = "Telemetry Event Hubs Capture must be enabled."
   }
 
   assert {
