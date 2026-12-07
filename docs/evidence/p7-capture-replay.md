@@ -1,76 +1,107 @@
-# P7 Evidence: Capture, Cold Storage, and Historical Replay
+# Historical Telemetry Capture and Replay Evidence
 
-## Exit criterion
+## Objective
 
-**Historical batch reprocessed.**
+Validate the archival and isolated replay of historical telemetry using Azure Event Hubs Capture, Blob Storage, and a Python replay utility.
 
-Status: **PASS**
+**Result:** A controlled batch of 12 historical events was successfully captured, replayed, and independently verified.
 
-## Architecture validated
+## Architecture
 
-Live telemetry was captured from the `telemetry` Event Hub to private Azure Blob Storage using Event Hubs Capture and Avro.
+The validated workflow was:
 
-Captured historical telemetry was then processed by the Python replay job and published to the isolated `telemetry-replay` Event Hub.
+```text
+Live Event Hub (telemetry)
+    ↓
+Event Hubs Capture
+    ↓
+Azure Blob Storage (Avro)
+    ↓
+Python replay utility
+    ↓
+Replay Event Hub (telemetry-replay)
+    ↓
+Replay consumer group (replay-processor)
+```
 
-The `replay-processor` consumer group was used for independent downstream verification.
+Event Hubs Capture stores telemetry in a private Blob container.
 
-## Local validation
+The replay utility reads the captured Avro records and publishes the original application payloads to a separate Event Hub.
 
-- Replay tests: 6 passed
-- Simulator regression tests: 52 passed
-- Terraform validation: success
-- Terraform tests: 4 passed, 0 failed
+## Automated Validation
 
-## Live Azure validation
+The recorded test results were:
 
-A controlled historical batch of 12 telemetry events was published to the live `telemetry` Event Hub.
+| Validation                 | Result             |
+| -------------------------- | ------------------ |
+| Replay tests               | 6 passed           |
+| Simulator regression tests | 52 passed          |
+| Terraform validation       | Successful         |
+| Terraform tests            | 4 passed, 0 failed |
 
-Event Hubs Capture produced 8 Avro blobs.
+These results represent the historical validation run, not newly executed tests.
 
-The replay job reported:
+## Azure Integration Validation
 
-- blobs scanned: 8
-- records seen: 12
-- records replayed: 12
-- records rejected: 0
+A controlled batch of **12 telemetry events** was published to the live `telemetry` Event Hub.
+
+### Capture and Replay Results
+
+| Measurement          | Result |
+| -------------------- | -----: |
+| Avro blobs generated |      8 |
+| Blobs scanned        |      8 |
+| Records read         |     12 |
+| Records replayed     |     12 |
+| Records rejected     |      0 |
+
+### Independent Verification
 
 The dedicated replay verifier reported:
 
-- expected events: 12
-- unique event IDs: 12
-- verified: true
-- event IDs: `p7-history-001` through `p7-history-012`
+| Measurement                  | Result                                    |
+| ---------------------------- | ----------------------------------------- |
+| Expected events              | 12                                        |
+| Unique application event IDs | 12                                        |
+| Verification                 | `true`                                    |
+| Event ID range               | `p7-history-001` through `p7-history-012` |
 
-Therefore the historical batch was successfully:
+The results confirm that the historical batch was ingested, archived, read from Avro, republished, and consumed through the isolated replay pipeline.
 
-1. ingested into Event Hubs;
-2. captured to durable Blob Storage;
-3. read from Event Hubs Capture Avro;
-4. replayed through the isolated replay Event Hub;
-5. consumed and independently verified.
+## Replay Isolation and Semantics
 
-## Replay isolation
+Historical events are published to `telemetry-replay`, not the live `telemetry` Event Hub.
 
-Historical events are replayed to `telemetry-replay`, not to the live `telemetry` Event Hub.
+This prevents replay from unintentionally advancing live machine-state projections or triggering live maintenance commands.
 
-This prevents the P7 replay proof from implicitly updating the live Cosmos DB current-state projection or generating live maintenance commands.
+The replay utility preserves:
 
-## Replay semantics
+- Original telemetry JSON payload.
+- Application-level `eventId`.
+- `machineId` as the partition key.
 
-The replay job preserves the original telemetry JSON payload and application-level `eventId`.
+Original Event Hubs broker metadata is not preserved, including sequence numbers, offsets, enqueue timestamps, and partition identifiers.
 
-It uses `machineId` as the replay partition key.
+Replay follows **at-least-once delivery semantics**. Repeated replay operations may produce duplicate application events, so downstream consumers must implement appropriate idempotency controls.
 
-Original Event Hubs broker sequence numbers, offsets, enqueue timestamps, and original partition identifiers are not preserved.
+## Resource Cleanup
 
-Replay is at-least-once. No exactly-once guarantee is claimed.
+The Azure environment was temporary and was destroyed after validation.
 
-## Cost control and teardown
+Post-destroy checks confirmed:
 
-The Azure deployment was temporary and was destroyed after evidence collection.
-
-- Terraform state was empty after destruction.
+- Terraform state contained no resources.
 - The development resource group no longer existed.
-- Runtime connection strings were removed from the PowerShell session.
+- Runtime connection strings were cleared from the PowerShell session.
 
-This is a functional historical-replay proof, not a production throughput benchmark.
+## Limitations
+
+This experiment demonstrates functional historical capture and replay.
+
+It does not establish sustained replay throughput, production-scale archival performance, or exactly-once processing.
+
+## References
+
+- [ADR-010: Historical telemetry replay isolation](../adr/ADR-010-replay-isolation.md)
+- [Architecture overview](../architecture.md)
+- [Evidence index](../demo/evidence-index.md)
