@@ -1,90 +1,93 @@
 # ADR-006: Machine Current-State Store
 
-## Status
-
-Accepted
+**Status:** Accepted
 
 ## Context
 
-IndustriePulse requires a durable current-state projection for each simulated machine.
+IndustriePulse requires durable storage for the latest accepted state of each machine.
 
-The telemetry stream is append-oriented and contains duplicate, late, and out-of-order records. The current-state store serves a different access pattern: retrieve the latest known state for a specific machine with low latency.
+The telemetry stream contains duplicate, late, and out-of-order events. The current-state store must support low-latency machine lookups without allowing older telemetry to overwrite newer measurements.
 
-The initial workload contains approximately 5,000 machines, with a production-sizing exercise extending beyond that baseline.
-
-P4 requires:
-
-- Durable current machine state
-- Efficient lookup by machine ID
-- Safe handling of duplicate and out-of-order telemetry
-- A repository abstraction usable by both processing and API code
-- Low-cost development and short-lived Azure validation
-- Straightforward horizontal scaling
-
-PostgreSQL and Azure Cosmos DB for NoSQL were evaluated.
-
-## PostgreSQL
-
-Advantages:
-
-- Strong relational model and transactional semantics
-- Familiar SQL querying
-- Mature indexing and tooling
-- Appropriate if current state develops significant relational requirements
-
-Disadvantages for this projection:
-
-- The primary access pattern does not require joins or relational traversal
-- The machine-state document maps naturally to a key-value/document model
-- Azure-hosted PostgreSQL requires provisioned database resources while running
-- Relational capabilities would add complexity that P4 does not currently need
-
-## Azure Cosmos DB for NoSQL
-
-Advantages:
-
-- Natural document representation for machine current state
-- Efficient point reads when both item ID and partition key are known
-- Horizontal partitioning is built into the service
-- Serverless capacity is appropriate for low-volume development and short-lived portfolio validation
-- Fits the expected access pattern of one current-state document per machine
-
-Disadvantages:
-
-- Request-unit consumption must be understood and monitored
-- Cross-partition queries can be more expensive than point reads
-- Relational joins and constraints are not the design center
-- Application-level concurrency and ordering rules remain necessary
+The baseline workload contains 5,000 machines. The storage design must also support future growth while remaining economical for temporary development environments.
 
 ## Decision
 
-Use Azure Cosmos DB for NoSQL for the P4 machine current-state projection.
+Use **Azure Cosmos DB for NoSQL** for machine current-state storage.
 
-Each machine has one current-state document.
+Each machine is represented by one document with:
 
-The logical identity is:
+- `id`: Machine identifier.
+- Partition key: `/machineId`.
+- Latest accepted telemetry sequence.
+- Event and receipt timestamps.
+- Current measurements and operational state.
 
-- `id`: machine ID
-- partition key: `/machineId`
+The API uses point reads when retrieving a machine by ID.
 
-The API should use point reads whenever querying a machine by ID.
+State advances only when an incoming telemetry sequence is newer than the stored sequence. Duplicate or stale events cannot regress current state.
 
-The state projection stores the telemetry sequence number and timestamp alongside the latest measurements.
+Storage access is encapsulated behind a repository abstraction so application logic remains independent of the Cosmos DB SDK.
 
-A telemetry event may advance current state only when its sequence is newer than the sequence already stored for that machine.
+## Alternatives Considered
 
-Duplicate or stale telemetry must not regress current state.
+### PostgreSQL
 
-The storage implementation will be accessed through an application-level repository abstraction so domain/application logic does not depend directly on the Cosmos SDK.
+PostgreSQL offers relational modeling, SQL queries, transactions, and mature operational tooling.
+
+It was not selected because the primary workload requires document-style machine lookups rather than relational joins.
+
+An Azure-hosted PostgreSQL deployment would also require provisioned database resources during development.
+
+### Azure Cosmos DB for NoSQL
+
+Cosmos DB provides a document model, efficient point reads, managed partitioning, and serverless capacity suitable for low-volume demonstrations.
+
+Its limitations include request-unit costs, potentially expensive cross-partition queries, and the need for application-level concurrency controls.
+
+## Rationale
+
+The primary access pattern is retrieving the latest state of an individual machine.
+
+Using `machineId` as both document identity and partition key aligns the storage model with this access pattern.
+
+Sequence-aware writes provide protection against duplicate and out-of-order telemetry.
+
+The repository abstraction supports local testing without requiring a live Azure database.
 
 ## Consequences
 
-The current-state data model is optimized for machine lookup rather than historical telemetry analysis.
+### Benefits
 
-Historical telemetry remains a separate concern and will be addressed by the hot/cold telemetry phases.
+- Efficient machine-level point reads.
+- Natural document representation.
+- Managed horizontal partitioning.
+- Serverless development capacity.
+- Independent application and persistence layers.
+- Local testing through repository abstractions.
 
-The repository abstraction allows unit and API tests to run without requiring Azure Cosmos DB.
+### Trade-offs
 
-P4 will use short-lived Azure infrastructure only for live integration evidence and will destroy it after validation.
+- Request-unit consumption requires monitoring.
+- Cross-partition queries may be expensive.
+- Relational queries and constraints are not primary capabilities.
+- Concurrency and event ordering must be handled explicitly.
+- Current-state storage does not replace historical telemetry storage.
 
-Production partitioning, RU consumption, and scaling observations will be revisited during throughput and backpressure testing.
+## Validation
+
+The implementation should verify that:
+
+- Current state can be retrieved by machine ID.
+- Newer telemetry advances the stored projection.
+- Duplicate and stale events cannot overwrite newer state.
+- Concurrent updates preserve sequence ordering.
+- API and repository tests can run without Azure dependencies.
+
+Live integration validation and throughput measurements should be used to assess request-unit consumption and future scaling requirements.
+
+## References
+
+- [Architecture overview](../architecture.md)
+- [Non-functional requirements](../nfr.md)
+- [Machine-state and API evidence](../evidence/p4-machine-state-api.md)
+- [ADR-002: Event Hubs partition-key strategy](ADR-002-event-hubs-partition-key.md)
