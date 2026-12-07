@@ -1,184 +1,97 @@
-\# P1 Simulator Benchmark
+# IndustriePulse Simulator Benchmark
 
+## Objective
 
+Validate that the Python simulator can model 10,000 industrial machines and generate deterministic telemetry locally.
 
-\## Purpose
+The benchmark measures event generation and JSON serialization. It excludes Azure services, network transport, and filesystem write performance.
 
+## Test Environment
 
+| Setting                | Value                           |
+| ---------------------- | ------------------------------- |
+| Platform               | Windows                         |
+| Python                 | 3.14.2                          |
+| Simulator              | IndustriePulse Python simulator |
+| Execution              | Local                           |
+| Random seed            | 42                              |
+| Virtual machines       | 10,000                          |
+| Telemetry cycles       | 100                             |
+| Total events           | 1,000,000                       |
+| Logical event interval | 5 seconds                       |
+| Machine types          | CNC, compressor, robot          |
 
-This benchmark validates the P1 requirement that IndustriePulse can represent and generate telemetry for 10,000 virtual industrial devices locally.
+## Benchmark Command
 
-
-
-The benchmark measures deterministic telemetry generation and JSON serialization independently of Azure services, network transport, and filesystem write throughput.
-
-
-
-\## Environment
-
-
-
-\* Platform: Windows
-
-\* Python: 3.14.2
-
-\* Simulator: IndustriePulse Python simulator
-
-\* Execution mode: local
-
-\* Deterministic seed: 42
-
-
-
-\## Workload
-
-
-
-\* Virtual machines: 10,000
-
-\* Telemetry cycles: 100
-
-\* Events generated: 1,000,000
-
-\* Logical telemetry interval: 5 seconds
-
-\* Machine types: CNC, compressor, robot
-
-
-
-Command:
-
-
-
-```text
-
+```powershell
 python benchmark.py --machines 10000 --cycles 100 --seed 42 --result benchmark-result-1m.json
-
 ```
 
+## Results
 
+| Measurement                          |                 Result |
+| ------------------------------------ | ---------------------: |
+| Virtual machines                     |                 10,000 |
+| Telemetry cycles                     |                    100 |
+| Events generated                     |              1,000,000 |
+| Inventory creation time              |               0.0671 s |
+| Generation and serialization time    |              91.1021 s |
+| Total benchmark time                 |              91.1692 s |
+| Generation throughput                | **10,976.69 events/s** |
+| Average serialized payload           |           270.62 bytes |
+| Serialized payload throughput        |             2.971 MB/s |
+| Peak Python-tracked allocated memory |                1.13 MB |
 
-\## Results
+**Result: Passed.** The simulator successfully represented 10,000 virtual machines and generated one million events.
 
+## Interpretation
 
+The measured generation throughput was approximately **10,977 events/s**, roughly 11 times the modeled nominal workload of 1,000 events/s.
 
-| Metric                               |             Result |
+This comparison demonstrates local event-generation headroom only. It does not establish equivalent Azure ingestion, consumer processing, or end-to-end system throughput.
 
-| ------------------------------------ | -----------------: |
+The measured average event size was **270.62 bytes**. The architecture separately uses **350 bytes per event** as a conservative capacity-planning assumption.
 
-| Virtual machines                     |             10,000 |
+Memory was measured using Python's `tracemalloc`. The recorded **1.13 MB** represents peak Python-tracked allocations, not total operating-system process memory.
 
-| Telemetry cycles                     |                100 |
+## Reproducibility
 
-| Events generated                     |          1,000,000 |
+Telemetry generation uses deterministic machine inventories and SHA-256-derived pseudo-random seeds based on:
 
-| Inventory creation time              |           0.0671 s |
+- The configured seed.
+- Machine identity.
+- Telemetry sequence number.
+- Random-decision type.
 
-| Generation and serialization time    |          91.1021 s |
+Given identical configuration, machine inventory, sequence numbers, and logical timestamps, the simulator produces reproducible telemetry.
 
-| Total benchmark time                 |          91.1692 s |
+CLI-level reproducibility was also verified by generating equivalent datasets and comparing their SHA-256 file hashes.
 
-| Generation throughput                | 10,976.69 events/s |
+## Scope and Limitations
 
-| Average serialized payload           |       270.62 bytes |
+The benchmark measures local simulation and serialization performance.
 
-| Serialized payload throughput        |         2.971 MB/s |
+It does not measure:
 
-| Peak Python-tracked allocated memory |            1.13 MB |
+- Azure Event Hubs ingestion capacity.
+- Network throughput or latency.
+- Consumer processing and checkpoint persistence.
+- Cosmos DB state updates.
+- Service Bus maintenance workflows.
+- Filesystem write throughput.
+- End-to-end processing latency.
 
+These components require separate integration and performance measurements.
 
+## Conclusion
 
-\## Interpretation
+The simulator successfully generated **1,000,000 telemetry events across 10,000 virtual machines**, achieving **10,976.69 events/s** locally.
 
+The result validates simulator capacity and deterministic workload generation, not production-scale distributed-system performance.
 
+## References
 
-The executed benchmark demonstrates that the local simulator can represent 10,000 virtual machines and generate 1,000,000 deterministic telemetry events across those machines.
-
-
-
-Measured generation and JSON serialization throughput was approximately 10,977 events/s. This is roughly 11 times the P0 demo workload of 1,000 events/s.
-
-
-
-This comparison demonstrates local simulator generation headroom only. It does not establish equivalent Azure Event Hubs ingestion throughput, end-to-end system throughput, network throughput, consumer capacity, or production infrastructure capacity. Those concerns are measured separately in later phases.
-
-
-
-The measured average serialized event size was 270.62 bytes. P0 uses a 350-byte average event size as a conservative production planning assumption. The P1 measurement does not replace that planning assumption.
-
-
-
-The benchmark uses `tracemalloc` for memory instrumentation. The reported 1.13 MB value therefore represents peak Python-tracked allocated memory during the measured workload, not the operating system's total process working set.
-
-
-
-\## Reproducibility
-
-
-
-The simulator uses deterministic machine inventory generation and SHA-256-derived pseudo-random seeds based on the configured seed, machine identity, sequence number, and decision type.
-
-
-
-Given identical simulator configuration, seed, machine inventory, sequence, and logical timestamps, the generated telemetry is reproducible.
-
-
-
-CLI-level reproducibility is additionally verified by generating equivalent datasets with the same seed and comparing their SHA-256 file hashes.
-
-
-
-\## Benchmark Scope
-
-
-
-This is an application-level simulator benchmark. It intentionally excludes:
-
-
-
-\* Azure Event Hubs ingestion
-
-\* network latency and bandwidth
-
-\* consumer processing
-
-\* checkpoint persistence
-
-\* downstream state storage
-
-\* Service Bus maintenance workflows
-
-\* filesystem write throughput
-
-\* end-to-end processing latency
-
-
-
-The benchmark therefore demonstrates simulator capacity rather than complete distributed-system capacity.
-
-
-
-Production-scale sizing and executed low-cost infrastructure benchmarks remain separate concerns.
-
-
-
-\## P1 Exit Criterion
-
-
-
-P1 requirement:
-
-
-
-> 10k virtual devices possible locally.
-
-
-
-\*\*Status: Passed.\*\*
-
-
-
-The executed benchmark represented 10,000 virtual machines and generated 1,000,000 telemetry events locally at 10,976.69 events/s.
-
-
-
+- [Non-functional requirements](nfr.md)
+- [Architecture overview](architecture.md)
+- [Throughput and backpressure evidence](evidence/p10-throughput-backpressure.md)
+- [Evidence index](demo/evidence-index.md)
