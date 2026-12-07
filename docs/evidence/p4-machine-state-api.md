@@ -1,110 +1,143 @@
-# P4 Evidence - Machine State Store and API
+# Machine-State Store and API Evidence
 
 ## Objective
 
-P4 adds a durable current-state projection for machines and exposes that state through an ASP.NET Core API.
+Validate durable machine-state projection in Azure Cosmos DB and retrieval through the ASP.NET Core API.
 
-Acceptance criteria:
+## Storage Configuration
 
-- PostgreSQL/Cosmos decision documented
-- Machine state store implemented
-- API tests implemented
-- Current-state query demonstrated end to end
+Azure Cosmos DB for NoSQL was selected for the current-state projection.
 
-## Storage Decision
+| Setting               | Configuration    |
+| --------------------- | ---------------- |
+| Database              | `industriepulse` |
+| Container             | `machine-state`  |
+| Document ID           | Machine ID       |
+| Partition key         | `/machineId`     |
+| Consistency           | Session          |
+| Development capacity  | Serverless       |
+| Partition-key version | 2                |
 
-ADR-006 selects Azure Cosmos DB for NoSQL for the current machine-state projection.
+Each machine has one current-state document.
 
-The projection uses:
+A telemetry event advances the stored projection only when its `sequence` is greater than the previously accepted sequence.
 
-- document identity: `machineId`
-- partition key: `/machineId`
-- consistency: Session
-- development deployment mode: serverless
-- database: `industriepulse`
-- container: `machine-state`
+This prevents duplicate, late, or out-of-order events from overwriting newer machine state.
 
-The primary access pattern is a point read for the latest known state of one machine.
-
-State is sequence-aware. A candidate event advances stored state only when its `sequence` is greater than the currently stored sequence. Duplicate, late, and out-of-order events therefore cannot regress current machine state.
+The primary access pattern is a Cosmos DB point read using machine identity.
 
 ## Consumer Integration
 
-The Event Hubs consumer now projects validated telemetry through `IMachineStateRepository`.
+The Event Hubs consumer accesses the state store through `IMachineStateRepository`.
 
-Processing order:
+Processing follows this sequence:
 
 1. Parse and validate telemetry.
-2. Attempt to advance current machine state.
-3. Checkpoint the Event Hubs event only after state processing succeeds.
+2. Attempt to advance the machine-state projection.
+3. Checkpoint the Event Hubs event only after successful state processing.
 
-A stale or duplicate event is successfully processed and may be checkpointed, but it does not replace newer machine state.
+Stale or duplicate events may be checkpointed without modifying current state.
 
-Malformed telemetry or a state-store failure does not checkpoint the event. The existing partition checkpoint gate prevents later successful events in the partition from moving the durable checkpoint past the failure during that process lifetime.
+Malformed telemetry and state-store failures prevent checkpoint advancement. The partition-specific failure barrier also prevents later events from moving the checkpoint beyond failed processing during the same worker process.
 
-## API
+## API Contract
 
-The ASP.NET Core API exposes `GET /api/machines/{machineId}`.
+The ASP.NET Core API exposes:
 
-- `200 OK` returns current machine state when the machine exists.
-- `404 Not Found` is returned when the machine does not exist.
+```http
+GET /api/machines/{machineId}
+```
+
+| Response        | Meaning                        |
+| --------------- | ------------------------------ |
+| `200 OK`        | Current machine state returned |
+| `404 Not Found` | Machine does not exist         |
 
 ## Automated Validation
 
-The .NET test suite completed successfully:
+### .NET Tests
 
-```text
-Test summary: total: 15, failed: 0, succeeded: 15, skipped: 0
-```
+The recorded .NET test execution completed successfully:
 
-Tests cover repository state advancement, stale and duplicate handling, API success and 404 behavior, consumer persistence before checkpointing, validation failures, state-store failures, checkpoint failures, and partition checkpoint-gate behavior.
+| Measurement | Result |
+| ----------- | -----: |
+| Total tests |     15 |
+| Passed      |     15 |
+| Failed      |      0 |
+| Skipped     |      0 |
+
+Tests covered repository updates, stale and duplicate handling, API responses, consumer persistence, validation failures, checkpoint failures, and partition checkpoint barriers.
+
+### Terraform Tests
 
 Terraform validation completed successfully.
 
-```text
-Success! 2 passed, 0 failed.
-```
+**Result: 2 passed, 0 failed.**
 
-Terraform tests cover the Event Hubs module and the P4 Cosmos configuration, including serverless capability, Session consistency, database and container names, `/machineId` partitioning, and partition-key version 2.
+Tests covered the Event Hubs module and Cosmos DB configuration, including serverless capacity, Session consistency, database and container names, partitioning, and partition-key version.
 
-## Live Azure Validation
+## Azure Integration Validation
 
-A short-lived Azure environment was provisioned with Terraform.
+Terraform provisioned a temporary environment.
 
 ```text
 Apply complete! Resources: 11 added, 0 changed, 0 destroyed.
 ```
 
-The live path was:
+The validated processing path was:
 
 ```text
 Python simulator
-      |
-      v
+    ↓
 Azure Event Hubs
-      |
-      v
+    ↓
 .NET telemetry consumer
-      |
-      v
+    ↓
 Azure Cosmos DB
-      |
-      v
+    ↓
 ASP.NET Core API
 ```
 
-A live request to `GET /api/machines/CNC-00001` returned current state with `sequence` equal to 2 and timestamp `2026-01-01T00:00:05+00:00`.
+A live API request was executed:
 
-The sequence value demonstrates that the later event from the two-cycle telemetry run became the current projected state.
+```http
+GET /api/machines/CNC-00001
+```
 
-## Cleanup
+The response returned current machine state with:
 
-The short-lived Azure environment was destroyed immediately after validation.
+```json
+{
+  "sequence": 2,
+  "timestamp": "2026-01-01T00:00:05+00:00"
+}
+```
 
-Post-destroy verification confirmed:
+These are the relevant values from the recorded response, not a complete response payload.
 
-- `terraform state list` returned no resources.
-- the Azure resource group no longer existed.
-- Event Hubs, checkpoint-storage, Cosmos, and producer runtime credentials were removed from the PowerShell environment.
+The returned sequence confirms that the later event from the two-cycle telemetry run became the current projected state.
 
-No Azure infrastructure remains deployed after the P4 validation.
+## Resource Cleanup
+
+The Azure environment was destroyed after validation.
+
+Post-destroy checks confirmed:
+
+- Terraform state contained no resources.
+- The development resource group no longer existed.
+- Event Hubs, checkpoint-storage, Cosmos DB, and producer credentials were removed from the PowerShell environment.
+
+The recorded validation concluded with no remaining deployed infrastructure from that test.
+
+## Limitations
+
+This experiment demonstrates current-state projection, API retrieval, and integration functionality.
+
+It does not establish production-scale Cosmos DB throughput, request-unit consumption, or API latency under sustained load.
+
+## References
+
+- [ADR-006: Machine current-state store](../adr/ADR-006-machine-state-store.md)
+- [Consumer checkpointing evidence](p3-consumer-checkpointing.md)
+- [Architecture overview](../architecture.md)
+- [Evidence index](../demo/evidence-index.md)
