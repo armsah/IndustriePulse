@@ -1,78 +1,115 @@
-# P3 Evidence: C# Event Hubs Consumer and Checkpointing
+# Event Hubs Consumer and Checkpointing Evidence
 
-## Scope
+## Objective
 
-P3 implements and validates the IndustriePulse C# telemetry consumer with durable Azure Event Hubs checkpointing, explicit failure semantics, and application-level consumer metrics.
+Validate the .NET telemetry consumer, durable Azure Event Hubs checkpoints, restart recovery, and failure handling.
 
 ## Implementation
 
-The consumer is a .NET 10 Worker Service using Azure Event Hubs `EventProcessorClient`.
+The consumer uses a **.NET 10 Worker Service** with Azure Event Hubs `EventProcessorClient`.
 
-Implemented behavior includes:
+Implemented features include:
 
-- dedicated `telemetry-processor` consumer group;
-- listen-only Event Hubs consumer authorization;
-- Blob-backed partition ownership and checkpoints;
-- validation before checkpointing;
-- no checkpoint after failed processing;
-- per-partition checkpoint failure barrier;
-- graceful worker startup and shutdown;
-- processed-event counter;
-- failed-event counter;
-- checkpoint counter;
-- processing-duration histogram.
+- Dedicated `telemetry-processor` consumer group.
+- Listen-only Event Hubs authorization.
+- Blob-backed partition ownership and checkpoints.
+- Validation and processing before checkpoint advancement.
+- Partition-specific checkpoint barriers after processing failures.
+- Graceful worker startup and shutdown.
+- Application-level metrics using `System.Diagnostics.Metrics`.
 
-The P3 metrics use `System.Diagnostics.Metrics`. Export through OpenTelemetry and Azure Monitor is intentionally deferred to P9.
+Consumer metrics include processed events, failed events, checkpoints, and processing duration.
+
+OpenTelemetry and Azure Monitor provide the broader observability integration documented separately.
 
 ## Automated Validation
 
-The solution builds successfully with .NET 10.
+The .NET 10 solution built successfully.
 
-The P3 test suite completed with:
+The checkpointing test suite produced:
 
-- 7 tests;
-- 7 succeeded;
-- 0 failed;
-- 0 skipped.
+| Measurement    | Result |
+| -------------- | -----: |
+| Tests executed |      7 |
+| Passed         |      7 |
+| Failed         |      0 |
+| Skipped        |      0 |
 
-Tests cover successful checkpointing, malformed input, missing required fields, checkpoint failure propagation, and partition checkpoint-barrier behavior.
+Tests covered:
 
-## Live Azure Validation
+- Successful processing and checkpoint advancement.
+- Malformed telemetry and missing required fields.
+- Checkpoint failure propagation.
+- Partition-specific failure barriers.
 
-A short-lived development deployment provisioned:
+These results represent the recorded test execution, not a new test run.
 
-- Azure Event Hubs Standard;
-- 8 telemetry partitions;
-- dedicated `telemetry-processor` consumer group;
-- send-only producer authorization;
-- listen-only consumer authorization;
-- Standard LRS Storage Account;
-- private Blob checkpoint container.
+## Azure Integration Validation
 
-The Python simulator published a first clean batch of 20 expected telemetry records with no injected missing, duplicate, late, or malformed events.
+A temporary Azure environment used:
 
-Blob inspection confirmed Event Hubs processor ownership records and durable checkpoint records.
+| Component              | Configuration                |
+| ---------------------- | ---------------------------- |
+| Event Hubs             | Standard                     |
+| Telemetry partitions   | 8                            |
+| Consumer group         | `telemetry-processor`        |
+| Producer authorization | Send-only                    |
+| Consumer authorization | Listen-only                  |
+| Checkpoint storage     | Standard LRS Storage Account |
+| Blob container         | Private checkpoint container |
 
-The consumer was then stopped and restarted. Partition ownership was reacquired.
+### Initial Processing
 
-A second clean batch of 10 expected telemetry records was published. Durable checkpoint timestamps advanced after the restart and second batch, demonstrating checkpoint persistence and continued progress across worker restart.
+The Python simulator published **20 clean telemetry events** without injected faults.
 
-## Reliability Semantics
+Blob inspection confirmed the creation of partition ownership and durable checkpoint records.
 
-P3 uses at-least-once processing.
+### Restart Recovery
 
-An event is checkpointed only after successful validation and processing. If processing fails, further checkpoint advancement for that partition is blocked for the lifetime of the process so that a later successful event cannot move the durable checkpoint beyond the failure.
+The consumer was stopped and restarted.
 
-After restart, the durable checkpoint remains before the failed work, allowing replay.
+After restart:
 
-A persistent poison event can therefore block safe progress for its partition. P6 will add dead-letter and re-drive handling for that case.
+- Partition ownership was reacquired.
+- A second batch of **10 clean telemetry events** was published.
+- Durable checkpoint timestamps advanced.
 
-Per-event checkpointing is intentionally correctness-first for P3. P10 will evaluate checkpoint batching/cadence as part of throughput and backpressure testing.
+This demonstrated checkpoint persistence and continued processing progress after worker restart.
 
-## Cost Control
+## Processing Guarantees and Limitations
 
-The Azure resources existed only for live validation.
+The consumer follows **at-least-once processing semantics**.
 
-After validation, Terraform destroyed all 8 managed resources. Terraform state was empty afterward and the development resource group no longer existed.
+Events are checkpointed only after successful validation and processing.
 
-Local environment variables containing Event Hubs and Storage credentials were also removed.
+If an event fails, a partition-specific barrier prevents later successful events from advancing the checkpoint beyond that failure during the same worker process.
+
+After restart, the durable checkpoint remains at its last successful position, allowing uncheckpointed work to be replayed.
+
+This approach has important limitations:
+
+- Replayed events may be processed more than once.
+- A persistent poison telemetry event can block safe checkpoint progress for its partition.
+- Service Bus dead-letter handling for maintenance commands does not automatically resolve poison telemetry events in Event Hubs.
+- Per-event checkpointing prioritizes correctness and introduces additional storage operations.
+- Production throughput may require checkpoint batching or cadence adjustments.
+
+The validation does not establish exactly-once processing or sustained production-scale throughput.
+
+## Resource Cleanup
+
+The Azure environment was deployed only for integration validation.
+
+After testing:
+
+- Terraform destroyed all **8 managed resources**.
+- Terraform state was empty.
+- The development resource group no longer existed.
+- Local environment variables containing Event Hubs and Storage credentials were removed.
+
+## References
+
+- [ADR-004: Telemetry consumer hosting](../adr/ADR-004-telemetry-consumer-hosting.md)
+- [ADR-005: Event Hubs checkpointing](../adr/ADR-005-event-hubs-checkpointing.md)
+- [Throughput and backpressure evidence](p10-throughput-backpressure.md)
+- [Evidence index](../demo/evidence-index.md)
