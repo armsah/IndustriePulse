@@ -1,57 +1,90 @@
-﻿# ADR-009: Maintenance command retry and DLQ re-drive policy
+﻿# ADR-009: Maintenance Command Retry and DLQ Recovery
 
-- Status: Accepted
-- Phase: P6
+**Status:** Accepted
 
 ## Context
 
-Maintenance commands use Azure Service Bus because they require queue semantics, retries, duplicate detection, and dead-letter handling.
+IndustriePulse uses Azure Service Bus for maintenance commands that require reliable delivery, retries, duplicate detection, and dead-letter handling.
 
-P6 requires explicit operational tooling for poison-message inspection and recovery.
+Messages that repeatedly fail processing must remain available for diagnosis and controlled recovery.
 
 ## Decision
 
-Use the native Azure Service Bus dead-letter subqueue for unrecoverable maintenance-command deliveries.
+Use the native Service Bus dead-letter subqueue for failed maintenance commands.
 
-Keep the queue maximum delivery count at 10.
+The queue uses a maximum delivery count of **10**. Controlled validation failures may be explicitly dead-lettered with a diagnostic reason and description.
 
-Allow controlled validation failures to be explicitly dead-lettered with a diagnostic reason and description.
+Operators must inspect failed messages before initiating recovery.
 
-Inspect DLQ messages non-destructively before recovery.
+Re-drive preserves the original message body and business identity but assigns a deterministic replacement broker identifier:
 
-Re-drive only after an operator understands or accepts the underlying failure.
+```text
+<originalMessageId>:redrive:<deadLetterSequenceNumber>
+```
 
-Preserve the original message body and business identity during re-drive.
+This prevents intentional recovery from being immediately suppressed by duplicate detection associated with the original `MessageId`.
 
-Use a new deterministic broker MessageId:
-
-`<originalMessageId>:redrive:<deadLetterSequenceNumber>`
-
-This avoids the intentional re-drive being suppressed by the queue duplicate-detection window when the original broker MessageId is still present in duplicate history.
-
-Add re-drive metadata including:
+Re-driven messages include the following metadata:
 
 - `redrive`
 - `originalMessageId`
 - `deadLetterSequenceNumber`
-- original dead-letter reason when available
+- Original dead-letter reason, when available.
 
-The re-drive operation sends the replacement message first and completes the original DLQ message only after the send succeeds.
+The recovery operation sends the replacement message before completing the original dead-lettered message.
 
-P6 operations tooling receives a dedicated Service Bus authorization rule with Send and Listen rights and no Manage right.
+Operational tooling uses dedicated Service Bus permissions with **Send** and **Listen** access, without **Manage** permissions.
+
+## Alternatives Considered
+
+**Reuse the original broker MessageId:** Rejected because Service Bus duplicate detection could suppress the replacement message.
+
+**Complete the dead-lettered message before sending:** Rejected because a failed replacement send could permanently lose the recovery opportunity.
+
+**Automatically re-drive every dead-lettered message:** Rejected because unresolved processing failures could produce repeated failures or duplicate business actions.
+
+## Rationale
+
+Non-destructive inspection allows operators to identify the failure before recovery.
+
+A deterministic replacement identifier supports repeated recovery attempts while retaining the original business identity.
+
+Sending before completing the dead-lettered message ensures the original remains available if publication fails.
 
 ## Consequences
 
-A failed replacement send leaves the original DLQ message recoverable.
+### Benefits
 
-A process failure after send but before DLQ completion can cause another re-drive attempt.
+- Failed commands remain available for investigation.
+- Operators control recovery decisions.
+- Original business identity is preserved.
+- Failed replacement sends leave the original message recoverable.
+- Duplicate detection provides limited protection against repeated re-drive attempts.
 
-The deterministic replacement MessageId allows Service Bus duplicate detection to suppress a repeated send only within the configured duplicate-detection history window.
+### Trade-offs
 
-The workflow is not an atomic distributed transaction and does not provide exactly-once delivery.
+- A failure after replacement publication but before DLQ completion can cause another re-drive attempt.
+- Duplicate detection applies only within the configured history window.
+- Re-drive is not an atomic transaction and does not guarantee exactly-once delivery.
+- The current CLI supports targeted recovery rather than high-volume bulk processing.
+- Non-target messages may be abandoned while the CLI searches the DLQ.
 
-The CLI is intended for targeted operator remediation, not high-volume bulk recovery.
+Production hardening should include managed identity, RBAC, operational auditing, DLQ monitoring, and controlled bulk recovery.
 
-The current CLI scans a limited number of DLQ messages and abandons non-target messages while searching.
+## Validation
 
-Production hardening should use managed identity/RBAC, operational auditing, DLQ monitoring, and bulk recovery controls.
+Recovery validation should demonstrate:
+
+- Failed command delivery and dead-letter isolation.
+- Non-destructive inspection of the failure reason.
+- Replacement publication with deterministic identification.
+- Preservation of the original business identity.
+- Completion of the original DLQ message after successful publication.
+- Recovery behavior when replacement publication fails.
+
+## References
+
+- [ADR-001: Messaging roles](ADR-001-messaging-roles.md)
+- [ADR-007: Maintenance-command idempotency](ADR-007-maintenance-command-idempotency.md)
+- [DLQ recovery runbook](../runbooks/service-bus-dlq-redrive.md)
+- [DLQ and re-drive evidence](../evidence/p6-dlq-redrive.md)
