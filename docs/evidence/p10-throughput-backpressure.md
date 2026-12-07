@@ -1,109 +1,160 @@
-# P10 Throughput and Backpressure Benchmark
+# Throughput and Backpressure Benchmark
 
-Date: 2026-08-31
+**Date:** 2026-08-31
 
 ## Objective
 
-Exercise Event Hubs ingestion and consumer backpressure behavior, capture an executed benchmark report, and document the measured limits and tradeoffs.
+Measure Azure Event Hubs ingestion, consumer backpressure, and recovery under controlled conditions.
 
-## Azure configuration
+The benchmark evaluates actual throughput and processing behavior. It does not attempt to establish the maximum capacity of Azure Event Hubs.
 
-- Azure Event Hubs Standard
-- 1 throughput unit
-- 8 telemetry partitions
-- Auto-inflate disabled
-- Consumer group: telemetry-processor
-- EventProcessorClient consumer with Blob checkpoints
-- Cosmos DB current-state writes and rule evaluation in the processing path
-- Azure Monitor / Application Insights metrics exported through OpenTelemetry
+## Test Configuration
 
-## Benchmark controls added
+| Component              | Configuration                                      |
+| ---------------------- | -------------------------------------------------- |
+| Event Hubs             | Standard                                           |
+| Throughput units       | 1                                                  |
+| Telemetry partitions   | 8                                                  |
+| Auto-inflate           | Disabled                                           |
+| Consumer group         | `telemetry-processor`                              |
+| Consumer               | .NET `EventProcessorClient`                        |
+| Checkpoint storage     | Azure Blob Storage                                 |
+| State projection       | Azure Cosmos DB                                    |
+| Maintenance processing | Rule evaluation in the consumer                    |
+| Observability          | OpenTelemetry, Application Insights, Azure Monitor |
 
-The Python simulator supports an optional target event rate and reports actual elapsed time and emitted events per second.
+The simulator supports configurable producer pacing and reports achieved throughput.
 
-The telemetry consumer supports Benchmark:ProcessingDelayMs. A non-zero value injects a cancellable per-event delay after lag measurement and before normal event processing. The default is zero.
+The consumer supports `Benchmark:ProcessingDelayMs`, which introduces a cancellable delay before normal event processing. The default value is `0`.
 
-## Local rate-control validation
+## Local Producer Pacing
 
-- Target: 100 events/s
-- Logical events: 200
-- Emitted records: 200
-- Elapsed: 2.004 s
-- Achieved throughput: 99.81 events/s
+A local test verified rate control without Azure transport overhead.
 
-This validated the simulator pacing mechanism independently of Azure transport overhead.
+| Measurement         |             Result |
+| ------------------- | -----------------: |
+| Target rate         |       100 events/s |
+| Logical events      |                200 |
+| Emitted records     |                200 |
+| Elapsed time        |            2.004 s |
+| Achieved throughput | **99.81 events/s** |
 
-## Azure producer ceiling probe
+The result validates local pacing accuracy, not Azure ingestion capacity.
 
-- Requested target: 1,000 events/s
-- Logical events: 500
-- Emitted records: 500
-- Elapsed: 33.379 s
-- Achieved throughput: 14.98 events/s
+## Azure Publisher Throughput
 
-The current AzureEventHubSink performs a synchronous send for each event. The executed benchmark therefore reached the client publisher limit long before the configured Event Hubs namespace limit.
+A separate test requested 1,000 events/s using the existing Python Azure publisher.
 
-This run must not be interpreted as proof of 1,000 events/s Event Hubs throughput.
+| Measurement         |             Result |
+| ------------------- | -----------------: |
+| Requested rate      |     1,000 events/s |
+| Logical events      |                500 |
+| Emitted records     |                500 |
+| Elapsed time        |           33.379 s |
+| Achieved throughput | **14.98 events/s** |
 
-## Controlled backpressure run
+The current `AzureEventHubSink` sends events synchronously, one event per send operation.
 
-The consumer was configured with Benchmark:ProcessingDelayMs=1000.
+This implementation became the bottleneck before the Event Hubs service limit was reached.
 
-Producer result:
+**The result must not be interpreted as an Event Hubs throughput ceiling.**
 
-- Logical events: 3,000
-- Emitted records: 3,000
-- Elapsed: 176.611 s
-- Achieved throughput: 16.99 events/s
+## Controlled Backpressure
 
-Observed consumer throughput from Azure Monitor was approximately 366-416 processed events/minute, or about 6.1-6.9 events/s.
+The consumer was configured with:
 
-Because arrival rate exceeded downstream processing rate, Event Hubs retained the backlog while the consumer fell behind.
+```text
+Benchmark:ProcessingDelayMs=1000
+```
 
-## Backpressure telemetry
+The injected one-second delay reduced downstream processing capacity.
 
-Azure Monitor AppMetrics showed consumer.processing.lag.events across all eight partitions.
+### Producer Measurements
 
-- Maximum lag during the controlled slowdown: 99 events on every partition in the captured slowdown interval
-- Average lag by partition: approximately 39-49 events
-- Maximum consumer.event.age.ms: approximately 218,023 ms
-- Maximum event age: approximately 218 s, or 3.6 minutes
+| Measurement         |             Result |
+| ------------------- | -----------------: |
+| Logical events      |              3,000 |
+| Emitted records     |              3,000 |
+| Elapsed time        |          176.611 s |
+| Achieved throughput | **16.99 events/s** |
 
-This demonstrates measurable lag growth while downstream processing capacity was lower than ingress.
+### Consumer Measurements
 
-## Recovery evidence
+Azure Monitor reported approximately **366–416 processed events/minute**, equivalent to **6.1–6.9 events/s**.
 
-The artificial processing delay was removed by setting Benchmark:ProcessingDelayMs=0.
+Because the producer's arrival rate exceeded consumer processing capacity, an Event Hubs backlog accumulated.
 
-An initial background recovery launcher was invalid because the DLL path contained spaces and was not quoted correctly. The consumer application itself was healthy; a foreground launch proved successful startup. The background command was corrected by explicitly quoting the DLL argument.
+### Processing Lag and Event Age
 
-After the corrected zero-delay recovery consumer was running, an 80-event marker batch was sent.
+| Measurement                  |            Observed result |
+| ---------------------------- | -------------------------: |
+| Partitions reporting lag     |                          8 |
+| Maximum lag                  |    99 events per partition |
+| Average lag by partition     | Approximately 39–49 events |
+| Maximum event age            |                 218,023 ms |
+| Maximum event age in seconds |        Approximately 218 s |
 
-Azure Monitor then showed fresh metrics across all eight partitions:
+The results demonstrate increasing processing lag and event age under constrained consumer capacity.
 
-- Total marker samples: 80
-- Maximum lag by partition: 0-4 events
-- Minimum lag: 0 on every partition
-- Maximum observed marker event age: approximately 1,712 ms
-- Minimum observed marker event age: approximately 75-94 ms
+## Recovery
 
-The fresh near-zero lag and sub-two-second event age demonstrate that the accumulated backlog had drained and normal processing had resumed.
+The artificial delay was removed:
 
-An exact uninterrupted recovery duration is intentionally not reported because the earlier process-launch quoting error invalidated that timing measurement.
+```text
+Benchmark:ProcessingDelayMs=0
+```
 
-## Limits and tradeoffs
+The initial background recovery command failed because a DLL path containing spaces was not quoted correctly.
 
-1. The executed test did not saturate Event Hubs. The synchronous one-event-per-send Python Azure publisher achieved only about 15-17 events/s.
-2. Testing the Event Hubs service ceiling requires a batched, asynchronous, or concurrent producer.
-3. Eight Event Hubs partitions bound the maximum useful partition-level consumer parallelism for this topology.
-4. Artificial per-event consumer delay reliably demonstrates backpressure when downstream service rate falls below ingress.
-5. Event Hubs decouples ingress from processing and retains events while the consumer is slower than the producer.
-6. Cosmos DB writes, rule evaluation, checkpointing, and downstream dependencies contribute to real consumer service time.
-7. Auto-inflate remained disabled to keep the benchmark configuration deterministic and low-cost.
-8. The executed benchmark is a low-cost engineering demonstration, not production capacity certification.
-9. The 1,000 events/s portfolio target remains a sizing target, not an executed throughput claim.
-10. Recovery was demonstrated by fresh near-zero lag and low event age, but exact recovery time was not claimed because of the benchmark launcher issue.
+A foreground launch confirmed that the consumer could start successfully. The background command was then corrected.
 
-## Exit criterion
+After the zero-delay consumer resumed, an 80-event marker batch was published.
 
-P10 exit criterion met: throughput/backpressure behavior was executed against Azure Event Hubs, a benchmark report was captured, and the observed limits and tradeoffs are explicitly documented.
+### Recovery Measurements
+
+| Measurement              |                   Result |
+| ------------------------ | -----------------------: |
+| Marker events            |                       80 |
+| Partitions observed      |                        8 |
+| Maximum marker lag       | 0–4 events per partition |
+| Minimum lag              |     0 on every partition |
+| Maximum marker event age |   Approximately 1,712 ms |
+| Minimum marker event age |   Approximately 75–94 ms |
+
+The fresh marker measurements support the conclusion that the accumulated backlog had drained and low-lag processing had resumed.
+
+**An exact recovery duration is not reported.** The initial process-launch error interrupted the measurement, preventing a reliable uninterrupted recovery-time calculation.
+
+## Interpretation and Limitations
+
+The experiment demonstrates three behaviors:
+
+1. Backlog accumulates when telemetry arrival exceeds consumer processing capacity.
+2. Event Hubs retains telemetry while consumers fall behind.
+3. Processing lag and event age return to low values after sufficient consumer capacity is restored.
+
+The results have important limits:
+
+- The synchronous Python publisher achieved only approximately 15–17 events/s in Azure.
+- The benchmark did not saturate Event Hubs.
+- Eight partitions limit useful partition-level consumer parallelism.
+- Artificial processing delay does not reproduce every real-world dependency bottleneck.
+- Cosmos DB writes, maintenance rules, checkpointing, and downstream services contribute to actual processing time.
+- Auto-inflate was disabled to preserve test determinism and control costs.
+- The modeled **1,000 events/s** nominal workload remains a sizing target, not an executed Azure result.
+- The interrupted recovery run does not support a precise recovery-time claim.
+
+A service-capacity benchmark would require batched, asynchronous, or concurrent event publishing.
+
+## Conclusion
+
+The controlled Azure experiment demonstrated measurable backpressure, backlog accumulation, and subsequent recovery.
+
+It provides evidence of stream-processing behavior under constrained consumer capacity, **not production-scale throughput certification**.
+
+## References
+
+- [ADR-003: Event Hubs capacity](../adr/ADR-003-event-hubs-capacity.md)
+- [ADR-012: Observability and processing lag](../adr/ADR-012-observability-and-processing-lag.md)
+- [ADR-013: Throughput and backpressure](../adr/ADR-013-throughput-and-backpressure.md)
+- [Evidence index](../demo/evidence-index.md)
