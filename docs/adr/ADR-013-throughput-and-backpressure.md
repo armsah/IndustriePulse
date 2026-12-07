@@ -1,53 +1,90 @@
-# ADR-013: Throughput and Backpressure Benchmark Strategy
+# ADR-013: Throughput and Backpressure
 
-## Status
-
-Accepted
+**Status:** Accepted
 
 ## Context
 
-IndustriePulse requires an honest demonstration of throughput, downstream slowdown, Event Hubs backlog growth, and recovery without presenting mathematical production sizing as executed scale.
+IndustriePulse requires measurable evidence of telemetry throughput, downstream slowdown, backlog accumulation, and recovery.
 
-The existing Python Azure publisher sends one event synchronously per Event Hubs send operation. That implementation is suitable for functional testing but is not a high-throughput load generator.
+The Python Azure publisher sends events synchronously, making it suitable for functional testing but unsuitable for establishing the maximum throughput of Azure Event Hubs.
+
+Benchmark results must distinguish achieved performance from requested rates and calculated production capacity.
 
 ## Decision
 
-Add explicit benchmark controls rather than changing the normal processing semantics:
+Use configuration-controlled benchmarks to measure throughput and backpressure without changing normal processing semantics.
 
-- Add optional producer pacing through target-events-per-second.
-- Always report achieved throughput rather than assuming the requested rate was reached.
-- Add Benchmark:ProcessingDelayMs to the telemetry consumer.
-- Keep the default processing delay at zero.
-- Inject the benchmark delay before durable event processing so downstream capacity can be reduced deterministically.
-- Use Azure Monitor consumer lag and event age as the primary backpressure evidence.
-- Keep Event Hubs Standard at 1 throughput unit with eight partitions and auto-inflate disabled during the low-cost benchmark.
+The implementation provides:
 
-## Consequences
+- Configurable producer pacing through a target events-per-second setting.
+- Measurement of achieved rather than requested throughput.
+- An optional consumer delay configured through `Benchmark:ProcessingDelayMs`.
+- A default processing delay of zero.
+- Delay injection before durable event processing.
+- Azure Monitor processing lag and event age as primary backpressure indicators.
 
-The benchmark can reproducibly force arrival rate above consumer service rate and demonstrate Event Hubs backlog behavior.
+The controlled benchmark uses Event Hubs Standard with one throughput unit, eight partitions, and auto-inflate disabled.
 
-The synchronous Python publisher currently limits executed Azure ingestion to approximately 15-17 events/s in this environment. Therefore the benchmark does not establish the Event Hubs service throughput ceiling.
-
-A future service-capacity benchmark should use producer batching, asynchronous publishing, or multiple concurrent producers.
-
-The benchmark delay is explicitly configuration-controlled and disabled by default, so normal consumer behavior is unchanged.
-
-Exact backlog recovery timing should only be reported when the complete benchmark harness runs uninterrupted. During P10, a process-launch quoting error interrupted the first recovery measurement, so only successful eventual recovery is claimed.
-
-## Alternatives considered
+## Alternatives Considered
 
 ### Increase Event Hubs throughput units
 
-Rejected for this benchmark because the producer was already the limiting component and additional throughput units would add cost without improving the executed test.
+Not selected because the synchronous producer was already the limiting component. Additional throughput units would increase cost without resolving the observed publisher bottleneck.
 
 ### Enable auto-inflate
 
-Rejected for the benchmark because it would reduce configuration determinism and could increase cost while not addressing the publisher bottleneck.
+Not selected because automatic capacity changes would reduce benchmark reproducibility and introduce additional cost.
 
-### Claim the requested producer rate
+### Report requested throughput as achieved throughput
 
-Rejected. IndustriePulse records achieved throughput and distinguishes executed results from reference production sizing.
+Rejected. The benchmark reports measured event rates and clearly distinguishes execution results from capacity targets.
 
-## Result
+## Rationale
 
-P10 demonstrates measurable backlog growth when downstream capacity is constrained and near-zero lag after normal processing capacity is restored, while explicitly documenting the publisher bottleneck and other capacity tradeoffs.
+Controlled consumer delays make it possible to reduce processing capacity without changing the application's normal behavior.
+
+When the arrival rate exceeds consumer throughput, processing lag and event age increase.
+
+Restoring normal processing capacity allows the consumer to reduce its backlog.
+
+This demonstrates backpressure and recovery behavior without requiring production-scale ingestion.
+
+## Results
+
+The synchronous Python publisher achieved approximately **15–17 events/s** in the Azure environment.
+
+The controlled experiment demonstrated:
+
+- Incoming telemetry exceeding deliberately reduced consumer capacity.
+- Increasing Event Hubs processing lag.
+- Increasing event age during the slowdown.
+- Reduced backlog after normal processing resumed.
+
+The benchmark does not establish the Event Hubs service throughput ceiling.
+
+A process-launch quoting error interrupted the initial recovery-time measurement. The available evidence supports eventual recovery, not a verified end-to-end recovery duration for that interrupted run.
+
+## Consequences
+
+### Benefits
+
+- Reproducible producer pacing and consumer slowdown.
+- Observable backlog growth and recovery.
+- No artificial processing delay during normal operation.
+- Clear separation between measured performance and design targets.
+- Cost-controlled benchmark infrastructure.
+
+### Trade-offs
+
+- Synchronous publishing limits achieved Azure throughput.
+- The benchmark does not validate production-scale ingestion.
+- Consumer delay simulates reduced capacity rather than reproducing every real dependency failure.
+- Uninterrupted benchmark execution is required for reliable recovery-time measurements.
+
+Future capacity testing should use batched publishing, asynchronous sends, or multiple concurrent producers.
+
+## Validation
+
+Benchmark evidence should include achieved producer throughput, consumer processing rate, processing lag, event age, and recovery observations.
+
+Results must identify configuration settings
