@@ -1,132 +1,148 @@
-﻿# P9 Evidence: Azure Monitor observability and processing lag
+﻿# Azure Monitor Observability and Processing Lag Evidence
 
-Date: 2026-08-30
+**Date:** 2026-08-30
 
 ## Objective
 
-Demonstrate the P9 exit criterion:
+Validate the export and visualization of telemetry-consumer metrics in Azure Monitor.
 
-> Processing lag measurable.
+**Result:** Processing lag and event age were measured during a controlled backlog experiment, with subsequent metrics showing consumer catch-up.
 
-The test also verifies that the telemetry consumer exports operational metrics into Azure Monitor and that the Terraform-managed workbook can visualize those metrics.
-
-## Azure observability deployment
+## Observability Configuration
 
 Terraform provisioned:
 
-- Log Analytics workspace
-- workspace-based Application Insights
-- Azure Monitor Workbook: `IndustriePulse - Consumer Observability`
+- A Log Analytics workspace.
+- Workspace-based Azure Application Insights.
+- An Azure Monitor Workbook named `IndustriePulse - Consumer Observability`.
 
-The workbook includes panels for:
+The workbook provides four views:
 
-- processing lag,
-- event age,
-- processing outcomes,
-- processing duration.
+1. Processing lag.
+2. Event age.
+3. Processing outcomes.
+4. Processing duration.
 
-The final workbook queries use Application Insights pre-aggregated metric fields:
+The consumer exports metrics through OpenTelemetry, using the Event Hubs partition identifier as the metric dimension.
 
-- `valueMax`
-- `valueMin`
-- `valueSum`
-- `valueCount`
+Machine IDs and event IDs are excluded to avoid high-cardinality metric series.
 
-## Controlled backlog experiment
+## Controlled Backlog Experiment
 
-A deterministic telemetry batch was generated before starting the consumer.
+A deterministic telemetry batch was published before the consumer started.
 
-Test workload:
+| Setting            | Value         |
+| ------------------ | ------------- |
+| Simulated machines | 2,000         |
+| Telemetry cycles   | 1             |
+| Random seed        | Deterministic |
+| Late events        | 0%            |
+| Duplicate events   | 0%            |
+| Malformed events   | 0%            |
+| Missing events     | 0%            |
 
-- 2,000 machines
-- 1 telemetry cycle
-- deterministic seed
-- late-event rate: 0
-- duplicate rate: 0
-- malformed rate: 0
-- missing-event rate: 0
+Starting the consumer after publication created an initial backlog that could be observed through Azure Monitor.
 
-The consumer was started after the events had already been published, creating a controlled backlog.
+This experiment tested observability functionality rather than maximum ingestion or processing throughput.
 
-This experiment is a functional observability test. It is not presented as the project production-scale throughput benchmark.
+## Exported Metrics
 
-## Observed Azure Monitor metrics
+Application Insights received the following consumer metrics:
 
-Application Insights received:
+| Metric                            | Purpose                                   |
+| --------------------------------- | ----------------------------------------- |
+| `consumer.events.processed`       | Successfully processed events             |
+| `consumer.checkpoints`            | Checkpoint activity                       |
+| `consumer.processing.duration.ms` | Processing duration                       |
+| `consumer.processing.lag.events`  | Distance from the observed partition head |
+| `consumer.event.age.ms`           | Event age at processing time              |
 
-- `consumer.events.processed`
-- `consumer.checkpoints`
-- `consumer.processing.duration.ms`
-- `consumer.processing.lag.events`
-- `consumer.event.age.ms`
+The measurements confirmed that consumer activity and backlog indicators were available for workbook queries.
 
-Metric dimensions were limited to the Event Hubs partition identifier.
+## Processing Lag Results
 
-## Processing lag evidence
+Azure Monitor recorded substantial lag while the consumer processed the initial backlog.
 
-Azure Monitor showed substantial processing lag while the consumer was working through the backlog.
+### Backlog Observations
 
-Observed examples included partition aggregates with:
+| Partition aggregate | Samples | Maximum lag |
+| ------------------- | ------: | ----------: |
+| Observation 1       |     252 |  253 events |
+| Observation 2       |     237 |  236 events |
 
-- 252 samples and a maximum lag of 253 events,
-- 237 samples and a maximum lag of 236 events.
+Later metric windows reported smaller lag values:
 
-Later metric windows showed much smaller lag values, including:
+| Observation    | Maximum lag | Minimum lag |
+| -------------- | ----------: | ----------: |
+| Later window 1 |   10 events |           0 |
+| Later window 2 |    8 events |           0 |
+| Later window 3 |     1 event |           0 |
 
-- maximum 10 events with minimum 0,
-- maximum 8 events with minimum 0,
-- maximum 1 event with minimum 0.
+These measurements demonstrate observable backlog and subsequent reduction in processing lag.
 
-The combination of positive maximum lag and subsequent zero minimum values demonstrates both measurable backlog and consumer catch-up.
+Processing lag measures distance from the observed Event Hubs partition head. It is not equivalent to durable checkpoint lag.
 
-## Event age evidence
+## Event Age and Processing Activity
 
-`consumer.event.age.ms` was also present in Azure Monitor.
+Azure Monitor also received `consumer.event.age.ms`.
 
-During the controlled backlog, observed event-age aggregates were roughly in the 90 to 160 second range, confirming that broker enqueue time can be used to measure telemetry staleness at processing time.
+During the backlog experiment, observed event-age aggregates were approximately **90–160 seconds**.
 
-## Processing outcomes and duration
+This confirmed that broker enqueue timestamps could be used to measure telemetry staleness during processing.
 
-Azure Monitor also contained:
+Processed-event counters, checkpoint counters, and processing-duration histograms were also available, allowing processing activity to be examined alongside backlog measurements.
 
-- processed-event counters,
-- checkpoint counters,
-- processing-duration histograms.
+## Workbook Query Correction
 
-This verifies that the workbook can correlate backlog with consumer processing activity.
+The initial workbook queries incorrectly treated pre-aggregated OpenTelemetry histogram rows as individual scalar measurements.
 
-## Workbook correction
+The workbook was corrected to use Application Insights aggregation fields:
 
-The initial workbook queries treated OpenTelemetry histogram rows as raw scalar samples.
+| Calculation      | KQL aggregation                   |
+| ---------------- | --------------------------------- |
+| Maximum          | `max(valueMax)`                   |
+| Minimum          | `min(valueMin)`                   |
+| Weighted average | `sum(valueSum) / sum(valueCount)` |
+| Counter total    | `sum(valueSum)`                   |
 
-The workbook was corrected to use Application Insights aggregation semantics:
-
-- maximum: `max(valueMax)`
-- minimum: `min(valueMin)`
-- average: `sum(valueSum) / sum(valueCount)`
-- counters: `sum(valueSum)`
-
-Terraform planned the workbook correction as:
+Terraform reported the workbook update as:
 
 ```text
 0 to add, 1 to change, 0 to destroy
 ```
 
-The live Terraform state was subsequently verified to contain the corrected KQL.
+The live Terraform state was subsequently checked and confirmed to contain the corrected queries.
 
-## Deployment notes
+This correction is significant because incorrect histogram aggregation can produce misleading monitoring results.
 
-The broader development stack had two setup issues unrelated to the P9 observability implementation:
+## Deployment Observations
 
-1. the previously used P8 Container Apps image was not present after recreating the development ACR;
-2. Event Hubs Capture encountered a transient destination/authentication-propagation issue.
+The wider temporary Azure environment encountered two setup issues:
 
-The P9 Azure Monitor resources were successfully provisioned. The required Event Hubs consumer authorization rule was recovered with a targeted Terraform apply.
+- The previously built Container Apps image was unavailable after recreating Azure Container Registry.
+- Event Hubs Capture experienced a transient storage-destination or authentication-propagation issue.
 
-These targeted operations were recovery actions, not the normal deployment workflow.
+The Azure Monitor resources were provisioned successfully.
 
-## Exit criterion
+A targeted Terraform apply restored the required Event Hubs consumer authorization rule.
 
-P9 exit criterion: **met**.
+These were deployment recovery actions, not the intended standard provisioning sequence.
 
-Processing lag was measured in live Azure Monitor telemetry, rose while backlog existed, and returned toward zero as the consumer caught up.
+## Interpretation and Limitations
+
+The experiment demonstrated:
+
+- Successful consumer metric export to Application Insights.
+- Measurable processing lag during an initial backlog.
+- Lower lag values as processing caught up.
+- Event-age measurements based on broker enqueue timestamps.
+- Corrected workbook aggregation for histogram metrics.
+
+The test does not establish sustained production-scale throughput, a maximum Event Hubs service capacity, or durable checkpoint-lag measurements.
+
+## References
+
+- [ADR-012: Observability and processing lag](../adr/ADR-012-observability-and-processing-lag.md)
+- [ADR-013: Throughput and backpressure](../adr/ADR-013-throughput-and-backpressure.md)
+- [Throughput and backpressure evidence](p10-throughput-backpressure.md)
+- [Evidence index](../demo/evidence-index.md)
