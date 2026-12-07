@@ -49,15 +49,13 @@ public sealed class TelemetryEventHandler(
             FirmwareVersion = firmwareVersion
         };
 
-        // P4/P5 processing boundary:
-        // durable current state and any resulting maintenance commands
-        // must succeed before the Event Hubs checkpoint can advance.
+        // State persistence and maintenance command publication must complete
+        // before the Event Hubs checkpoint advances.
         bool stateAdvanced = await machineStateRepository.TryAdvanceAsync(
             state,
             cancellationToken);
 
-        // Stale or duplicate telemetry is considered successfully processed,
-        // but must not produce duplicate maintenance commands.
+        // Stale or duplicate events are processed without generating new commands.
         if (stateAdvanced)
         {
             var ruleInput = new MaintenanceRuleInput(
