@@ -1,5 +1,6 @@
 using Azure.Messaging.EventHubs;
 using Azure.Messaging.ServiceBus;
+using Azure.Monitor.OpenTelemetry.Exporter;
 using Azure.Storage.Blobs;
 using IndustriePulse.MachineState.Repositories;
 using IndustriePulse.Maintenance.Messaging;
@@ -10,17 +11,14 @@ using IndustriePulse.TelemetryConsumer.Metrics;
 using IndustriePulse.TelemetryConsumer.Processing;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Options;
-using Azure.Monitor.OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
 string? applicationInsightsConnectionString =
-    builder.Configuration[
-        "ApplicationInsights:ConnectionString"];
+    builder.Configuration["ApplicationInsights:ConnectionString"];
 
-if (!string.IsNullOrWhiteSpace(
-        applicationInsightsConnectionString))
+if (!string.IsNullOrWhiteSpace(applicationInsightsConnectionString))
 {
     builder.Services
         .AddOpenTelemetry()
@@ -30,8 +28,7 @@ if (!string.IsNullOrWhiteSpace(
                 .AddMeter(ConsumerMetrics.MeterName)
                 .AddAzureMonitorMetricExporter(options =>
                 {
-                    options.ConnectionString =
-                        applicationInsightsConnectionString;
+                    options.ConnectionString = applicationInsightsConnectionString;
                 });
         });
 }
@@ -68,20 +65,16 @@ builder.Services.AddSingleton<BenchmarkProcessingDelay>();
 
 builder.Services.AddSingleton<IMachineStateRepository>(sp =>
 {
-    IConfiguration configuration =
-        sp.GetRequiredService<IConfiguration>();
+    IConfiguration configuration = sp.GetRequiredService<IConfiguration>();
 
-    string connectionString =
-        configuration["Cosmos:ConnectionString"]
+    string connectionString = configuration["Cosmos:ConnectionString"]
         ?? throw new InvalidOperationException(
             "Cosmos:ConnectionString is required.");
 
-    string databaseName =
-        configuration["Cosmos:DatabaseName"]
+    string databaseName = configuration["Cosmos:DatabaseName"]
         ?? "industriepulse";
 
-    string containerName =
-        configuration["Cosmos:ContainerName"]
+    string containerName = configuration["Cosmos:ContainerName"]
         ?? "machine-state";
 
     var client = new CosmosClient(connectionString);
@@ -90,42 +83,37 @@ builder.Services.AddSingleton<IMachineStateRepository>(sp =>
         client.GetContainer(databaseName, containerName));
 });
 
-// P5 maintenance rule engine.
-builder.Services.AddSingleton<IMaintenanceRuleEngine,
+builder.Services.AddSingleton<
+    IMaintenanceRuleEngine,
     ThresholdMaintenanceRuleEngine>();
 
-// P5 Service Bus client.
-// The runtime connection string should use a send-only authorization rule.
+// Use a send-only Service Bus connection string for the consumer.
 builder.Services.AddSingleton(sp =>
 {
-    IConfiguration configuration =
-        sp.GetRequiredService<IConfiguration>();
+    IConfiguration configuration = sp.GetRequiredService<IConfiguration>();
 
-    string connectionString =
-        configuration["ServiceBus:ConnectionString"]
+    string connectionString = configuration["ServiceBus:ConnectionString"]
         ?? throw new InvalidOperationException(
             "ServiceBus:ConnectionString is required.");
 
     return new ServiceBusClient(connectionString);
 });
 
-// One sender is reused for the lifetime of the worker.
+// Reuse one sender for the lifetime of the worker.
 builder.Services.AddSingleton(sp =>
 {
-    IConfiguration configuration =
-        sp.GetRequiredService<IConfiguration>();
+    IConfiguration configuration = sp.GetRequiredService<IConfiguration>();
 
-    string queueName =
-        configuration["ServiceBus:QueueName"]
+    string queueName = configuration["ServiceBus:QueueName"]
         ?? "maintenance-commands";
 
-    ServiceBusClient client =
-        sp.GetRequiredService<ServiceBusClient>();
+    ServiceBusClient client = sp.GetRequiredService<ServiceBusClient>();
 
     return client.CreateSender(queueName);
 });
 
-builder.Services.AddSingleton<IMaintenanceCommandPublisher,
+builder.Services.AddSingleton<
+    IMaintenanceCommandPublisher,
     ServiceBusMaintenanceCommandPublisher>();
 
 builder.Services.AddSingleton<TelemetryEventHandler>();
@@ -141,11 +129,10 @@ builder.Services.AddSingleton(sp =>
         options.CheckpointStorageConnectionString,
         options.CheckpointContainerName);
 
-    var processorOptions =
-        new EventProcessorClientOptions
-        {
-            TrackLastEnqueuedEventProperties = true
-        };
+    var processorOptions = new EventProcessorClientOptions
+    {
+        TrackLastEnqueuedEventProperties = true
+    };
 
     return new EventProcessorClient(
         checkpointContainer,
