@@ -1,117 +1,95 @@
-# P8 Evidence: Azure Container Apps API/UI Deployment
+# Azure Container Apps Deployment Evidence
 
 ## Objective
 
-P8 adds a deployable API and dashboard using Azure Container Apps and documents the development scale-to-zero economics.
+Validate the deployment of the IndustriePulse API and dashboard to Azure Container Apps.
 
-Exit criteria:
+The experiment covers container builds, infrastructure provisioning, public HTTPS access, Cosmos DB integration, scaling configuration, and resource cleanup.
 
-- Container Apps API/UI deployment defined as infrastructure as code;
-- deployment demonstrated in Azure;
-- API/UI reachable through Container Apps ingress;
-- current machine state query works against the deployed application;
-- scale-to-zero development configuration and economics documented.
+**Result:** The application was deployed and verified successfully using temporary Azure infrastructure.
 
-## Local Validation
+## Deployment Configuration
 
-Before Azure deployment, the implementation passed all local validation gates.
+| Component          | Configuration                   |
+| ------------------ | ------------------------------- |
+| Application        | ASP.NET Core / .NET 10          |
+| Dashboard          | Static assets served by the API |
+| Container registry | Azure Container Registry Basic  |
+| Hosting            | Azure Container Apps            |
+| Revision mode      | Single                          |
+| Ingress            | External HTTPS                  |
+| Target port        | `8080`                          |
+| CPU                | 0.25 vCPU per replica           |
+| Memory             | 0.5 GiB per replica             |
+| Minimum replicas   | 0                               |
+| Maximum replicas   | 3                               |
+| Health endpoint    | `/health`                       |
+| State storage      | Azure Cosmos DB                 |
+
+Terraform defines the Azure infrastructure and runtime settings.
+
+## Automated Validation
 
 ### Terraform
+
+The recorded Terraform test result was:
 
 ```text
 Success! 5 passed, 0 failed.
 ```
 
-The P8 Container Apps test verifies:
-
-- Azure Container Registry Basic SKU;
-- single-revision mode;
-- external ingress;
-- target port `8080`;
-- minimum replicas `0`;
-- maximum replicas `3`;
-- container CPU `0.25`;
-- container memory `0.5Gi`.
+Tests verified the container registry tier, revision mode, ingress, target port, replica limits, CPU, and memory configuration.
 
 ### .NET
+
+The recorded .NET test result was:
 
 ```text
 Test summary: total: 26, failed: 0, succeeded: 26, skipped: 0
 ```
 
-The API test suite includes verification of the `/health` endpoint.
+The API tests included `/health` endpoint verification.
 
 ### Container Build
 
-The production Dockerfile built successfully with Docker Desktop using the image tag:
+The production Dockerfile built successfully using Docker Desktop.
+
+The image used the historical validation tag:
 
 ```text
 industriepulse-api:p8
 ```
 
-The final image uses the .NET 10 ASP.NET runtime and listens on port `8080`.
+The final image used the .NET 10 ASP.NET runtime and exposed port `8080`.
 
-## Azure Deployment Procedure
+These are results from the documented validation run, not newly executed tests.
 
-Azure Container Registry was bootstrapped first because the Container App references an image stored in that registry.
+## Azure Deployment
 
-Terraform resource targeting was used only for this bootstrap dependency. It created:
+Azure Container Registry was provisioned first because the Container App required an available application image.
 
-- the development resource group;
-- the Basic Azure Container Registry.
+The deployment sequence was:
 
-The application image was then built and pushed to ACR.
+1. Bootstrap the resource group and Basic container registry using targeted Terraform provisioning.
+2. Build and push the application image to ACR.
+3. Run a normal Terraform apply to reconcile the complete infrastructure.
+4. Verify Container Apps provisioning and application endpoints.
 
-A subsequent normal Terraform apply reconciled the complete configuration and created the remaining resources.
-
-The full apply completed successfully:
+The complete Terraform apply reported:
 
 ```text
 Apply complete! Resources: 23 added, 0 changed, 0 destroyed.
 ```
 
-The Container App provisioning state was:
+The Container App provisioning state was `Succeeded`.
 
-```text
-Succeeded
-```
+The deployed image matched the expected validation tag.
 
-The deployed image used the expected tag:
+## Live Application Verification
 
-```text
-industriepulse-api:p8
-```
+### Health Endpoint
 
-## Scale Configuration
-
-Terraform state reported:
-
-```text
-max_replicas = 3
-min_replicas = 0
-```
-
-The Azure CLI resource representation reported the configured maximum while omitting the zero-valued minimum:
-
-```json
-{
-  "cooldownPeriod": 300,
-  "maxReplicas": 3,
-  "minReplicas": null,
-  "pollingInterval": 30,
-  "rules": null
-}
-```
-
-This difference is recorded rather than interpreting the CLI `null` value as a non-zero minimum. Azure Container Apps documents zero as the default minimum replica count for HTTP scaling.
-
-The deployment is therefore eligible for scale-to-zero.
-
-The maximum of three replicas also bounds accidental development scale-out while retaining an explicit horizontal scaling configuration.
-
-## Live Health Verification
-
-The deployed Container App health endpoint returned:
+The public HTTPS health endpoint returned:
 
 ```json
 {
@@ -119,13 +97,11 @@ The deployed Container App health endpoint returned:
 }
 ```
 
-This verifies that the ASP.NET Core container was running behind Azure Container Apps ingress and responding through its public HTTPS endpoint.
+This confirmed that the application was running and reachable through Container Apps ingress.
 
-## Live Dashboard Verification
+### Dashboard
 
-The deployed root page was retrieved over HTTPS using basic HTML parsing.
-
-Results:
+The dashboard returned:
 
 ```text
 UI_STATUS=200
@@ -133,19 +109,15 @@ UI_HAS_TITLE=True
 UI_HAS_MACHINE_STATE=True
 ```
 
-This verifies that the same Container App successfully serves the static IndustriePulse dashboard.
+The response verified that the deployed container served the IndustriePulse dashboard and Machine State interface.
 
-## Cosmos-Backed API Verification
+### Cosmos DB Integration
 
-A deterministic document was inserted directly into the P8 Cosmos DB container solely for deployment verification.
+A deterministic machine-state document was inserted directly into Cosmos DB for deployment verification.
 
-The test machine was:
+The test machine was `P8-DEMO-CNC-0001`.
 
-```text
-P8-DEMO-CNC-0001
-```
-
-A request through the public Container Apps API returned:
+A request through the deployed API returned:
 
 ```text
 machineId    : P8-DEMO-CNC-0001
@@ -160,63 +132,72 @@ The verified request path was:
 
 ```text
 HTTPS client
-    |
-    v
+    ↓
 Azure Container Apps ingress
-    |
-    v
-IndustriePulse.Api container
-    |
-    v
-Cosmos DB machine-state container
+    ↓
+IndustriePulse.Api
+    ↓
+Azure Cosmos DB
 ```
 
-This demonstrates that the deployed API can execute the P4 current-state query through the P8 Container Apps runtime.
+This demonstrated that the hosted API could retrieve current machine state from Cosmos DB.
 
-## Development Economics
+The document was inserted specifically for deployment testing; this experiment did not independently validate the complete telemetry-ingestion pipeline.
 
-The Container App uses a zero minimum replica setting, allowing the application to scale to zero when idle.
+## Scaling and Development Costs
 
-When a Container Apps revision has zero running replicas, no Container Apps resource-consumption charge is incurred for those replicas. Request charges and applicable Azure grants remain governed by the Container Apps billing model.
+Terraform state confirmed:
 
-This claim is deliberately limited to Container Apps compute. Scale-to-zero does not make the complete IndustriePulse Azure environment free.
+```text
+min_replicas = 0
+max_replicas = 3
+```
 
-Other resources can incur charges independently, including:
+The Azure CLI returned:
 
-- Azure Container Registry;
-- Event Hubs;
-- Service Bus;
-- Cosmos DB;
-- Storage;
-- monitoring services;
-- networking services.
+```json
+{
+  "cooldownPeriod": 300,
+  "maxReplicas": 3,
+  "minReplicas": null,
+  "pollingInterval": 30,
+  "rules": null
+}
+```
 
-Cold-start latency after an idle scale-to-zero period is accepted for this development and portfolio workload.
+The CLI omitted the zero-valued minimum, while Terraform state retained the explicit configuration. Azure Container Apps uses zero as the default minimum for HTTP scaling.
 
-Consequently, the live P8 environment was kept short-lived and destroyed after deployment evidence was collected.
+The configuration therefore permits scale-to-zero and limits application scaling to three replicas.
 
-## Security Note
+**This validates the configuration, not an observed scale-to-zero transition.**
 
-The P8 deployment uses Azure Container Registry administrative credentials as a Container Apps secret to keep this phase focused on container deployment mechanics.
+Scale-to-zero can reduce application compute costs during idle periods, but the wider Azure environment may continue incurring charges for ACR, Event Hubs, Service Bus, Cosmos DB, Storage, monitoring, and networking.
 
-The Cosmos DB connection string is likewise supplied to the application through Container Apps secret configuration.
+Cold-start latency is an accepted trade-off for this development workload.
 
-These are development simplifications and are not the intended production authentication model.
+## Security Considerations
 
-P11 will address:
+The development deployment used:
 
-- managed identity;
-- `AcrPull` role-based access;
-- improved application secret handling;
-- private-network reference architecture.
+- ACR administrator credentials stored as a Container Apps secret.
+- A Cosmos DB connection string supplied through secret configuration.
+- Public HTTPS ingress for demonstration access.
 
-Terraform state can contain sensitive infrastructure values and is therefore treated as sensitive and is not committed.
+These are development-specific choices, not the intended production authentication architecture.
 
-## Teardown Verification
+The production-reference design uses managed identities, least-privilege RBAC, and private connectivity where appropriate.
 
-The short-lived Azure environment was destroyed after deployment evidence was collected.
+Terraform state can contain sensitive values and must remain protected and uncommitted.
 
-The initial Terraform destroy exposed an Event Hubs Capture lifecycle edge case. The Capture storage destination was removed before Terraform attempted to delete an Event Hub authorization rule. Azure rejected that child-resource deletion while validating the now-invalid Capture Blob destination.
+See [ADR-014](../adr/ADR-014-security-and-private-connectivity.md).
+
+## Infrastructure Teardown and Dependency Fix
+
+The initial Terraform destroy encountered an Event Hubs Capture dependency issue.
+
+The Capture storage destination was removed before Terraform deleted an Event Hub authorization rule.
+
+Azure rejected the authorization-rule deletion because it continued validating the now-invalid Capture destination.
 
 The deployed Event Hub was confirmed to have Capture disabled:
 
@@ -225,9 +206,9 @@ captureEnabled : false
 status         : Active
 ```
 
-Because Azure continued validating the stale Capture destination when the authorization rule was deleted independently, the affected Event Hub was removed directly through Azure CLI.
+The affected Event Hub was removed through Azure CLI.
 
-Terraform subsequently refreshed the out-of-band deletion and completed destruction of the remaining managed infrastructure.
+Terraform then refreshed the out-of-band deletion and successfully destroyed the remaining infrastructure.
 
 Final verification reported:
 
@@ -236,22 +217,34 @@ TERRAFORM_STATE_EMPTY=True
 RESOURCE_GROUP_EXISTS=false
 ```
 
-No live P8 Azure infrastructure remained after evidence collection.
+### Terraform Hardening
 
-### Lifecycle Hardening
+The infrastructure dependency graph was subsequently updated so the Event Hubs module explicitly depends on the Capture storage container.
 
-The teardown exposed a genuine infrastructure dependency issue rather than an application failure.
+This establishes the intended lifecycle ordering:
 
-The Terraform dependency graph was subsequently hardened so that the Event Hubs module explicitly depends on the Capture storage container.
+- **Creation:** Provision the Capture destination before dependent Event Hubs resources.
+- **Destruction:** Remove dependent Event Hubs resources before deleting the Capture destination.
 
-During creation, this ensures the Capture destination exists before the Event Hubs resources that depend on it.
+The change addresses the dependency ordering that caused the observed teardown failure. A separate clean lifecycle run would be required to confirm the fix end to end.
 
-During destruction, Terraform reverses that dependency and removes the Event Hubs resources before removing the Capture destination.
+## Conclusion
 
-This prevents the observed teardown sequence from recurring and makes the deployment lifecycle more reproducible.
+The Azure validation demonstrated:
 
-## Result
+- Successful container build and registry publication.
+- Terraform-based Container Apps provisioning.
+- A healthy API endpoint over HTTPS.
+- Successful dashboard delivery.
+- Cosmos-backed machine-state retrieval.
+- Configured scale-to-zero eligibility.
+- Complete cleanup of temporary infrastructure.
 
-P8 exit criteria are satisfied:
+The experiment demonstrates deployment functionality, not production availability, sustained scaling performance, or fully hardened private connectivity.
 
-> Azure Container Apps API/UI deployment is reproducible through Terraform, the deployed health endpoint and dashboard respond over HTTPS, the deployed API successfully queries Cosmos DB current state, scale-to-zero development economics are documented, and the short-lived Azure environment was verified as fully destroyed after evidence collection.
+## References
+
+- [ADR-011: Azure Container Apps deployment](../adr/ADR-011-container-apps-api-ui.md)
+- [ADR-014: Identity and private connectivity](../adr/ADR-014-security-and-private-connectivity.md)
+- [Machine-state API evidence](p4-machine-state-api.md)
+- [Evidence index](../demo/evidence-index.md)
